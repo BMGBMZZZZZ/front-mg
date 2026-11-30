@@ -30,11 +30,16 @@ export interface KindDef {
 const n = (key: string, label: string, unit?: string, extra: Partial<Field> = {}): Field =>
   ({ key, label, unit, type: 'number', ...extra })
 
+const NEU = [{ value: 'solid', label: '直接接地' }, { value: 'isolated', label: '不接地' }, { value: 'resistance', label: '电阻接地' }, { value: 'resonant', label: '消弧线圈' }]
+
 export const KINDS: Record<Kind, KindDef> = {
   bus: {
     kind: 'bus', coll: 'buses', label: '母线', prefix: 'B', terminals: [],
-    fields: [n('vn_kv', '标称电压', 'kV')],
-    defaults: { vn_kv: 10, width: 240 },
+    fields: [
+      n('vn_kv', '标称电压', 'kV'),
+      { key: 'kind', label: '类型', type: 'select', options: [{ value: 'busbar', label: '母线' }, { value: 'node', label: '连接点' }] },
+    ],
+    defaults: { vn_kv: 10, kind: 'busbar', width: 240 },
   },
   ext_grid: {
     kind: 'ext_grid', coll: 'ext_grids', label: '外部电网', prefix: 'GRID',
@@ -45,8 +50,12 @@ export const KINDS: Record<Kind, KindDef> = {
       n('sk_min_mva', '最小方式短路容量', 'MVA', { nullable: true, hint: '保护灵敏度校验用，不可默认等于最大方式' }),
       n('rx_max', 'R/X（最大方式）', '', { nullable: true }),
       n('rx_min', 'R/X（最小方式）', '', { nullable: true }),
+      n('x0x_max', 'X0/X1（最大方式）', '', { nullable: true, hint: '单相短路用；缺省按 1 假设' }),
+      n('r0x0_max', 'R0/X0（最大方式）', '', { nullable: true }),
+      n('x0x_min', 'X0/X1（最小方式）', '', { nullable: true }),
+      n('r0x0_min', 'R0/X0（最小方式）', '', { nullable: true }),
     ],
-    defaults: { bus: null, vm_pu: 1, va_deg: 0, sk_max_mva: null, sk_min_mva: null, rx_max: null, rx_min: null },
+    defaults: { bus: null, vm_pu: 1, va_deg: 0, sk_max_mva: null, sk_min_mva: null, rx_max: null, rx_min: null, x0x_max: null, r0x0_max: null, x0x_min: null, r0x0_min: null },
   },
   line: {
     kind: 'line', coll: 'lines', label: '线路/电缆', prefix: 'L',
@@ -55,8 +64,12 @@ export const KINDS: Record<Kind, KindDef> = {
       n('length_km', '长度', 'km'), n('r_ohm_per_km', '电阻 r', 'Ω/km'), n('x_ohm_per_km', '电抗 x', 'Ω/km'),
       n('c_nf_per_km', '电容 c', 'nF/km'), n('max_i_ka', '载流量', 'kA'),
       { key: 'parallel', label: '并联回数', type: 'int' },
+      n('r0_ohm_per_km', '零序电阻 r0', 'Ω/km', { nullable: true, hint: '单相短路用' }),
+      n('x0_ohm_per_km', '零序电抗 x0', 'Ω/km', { nullable: true }),
+      n('c0_nf_per_km', '零序电容 c0', 'nF/km', { nullable: true, hint: '接地电容电流用；缺省以正序电容代替' }),
+      n('endtemp_degree', '短路终了温度', '℃', { hint: '最小短路电流计算用' }),
     ],
-    defaults: { from_bus: null, to_bus: null, length_km: 1, r_ohm_per_km: 0.125, x_ohm_per_km: 0.08, c_nf_per_km: 300, max_i_ka: 0.4, parallel: 1 },
+    defaults: { from_bus: null, to_bus: null, length_km: 1, r_ohm_per_km: 0.125, x_ohm_per_km: 0.08, c_nf_per_km: 300, max_i_ka: 0.4, parallel: 1, r0_ohm_per_km: null, x0_ohm_per_km: null, c0_nf_per_km: null, endtemp_degree: 160 },
   },
   trafo: {
     kind: 'trafo', coll: 'trafos', label: '双绕组变压器', prefix: 'T',
@@ -70,8 +83,13 @@ export const KINDS: Record<Kind, KindDef> = {
       { key: 'tap_pos', label: '分接头档位', type: 'int' },
       { key: 'tap_min', label: '最低档', type: 'int' }, { key: 'tap_max', label: '最高档', type: 'int' },
       n('tap_step_percent', '每档调压', '%', { hint: '为 0 表示无分接头' }),
+      { key: 'hv_neutral', label: '高压侧中性点', type: 'select', options: NEU, hint: '仅 YN 联结有效；可随运行方式变化' },
+      { key: 'lv_neutral', label: '低压侧中性点', type: 'select', options: NEU, hint: '仅 yn/zn 联结有效' },
+      n('neutral_r_ohm', '中性点电阻', 'Ω', { nullable: true }),
+      n('vk0_percent', '零序短路阻抗', '%', { nullable: true, hint: '缺省取 uk' }),
+      n('mag0_percent', '零序励磁阻抗比', '%'),
     ],
-    defaults: { hv_bus: null, lv_bus: null, sn_mva: 2, vn_hv_kv: 10.5, vn_lv_kv: 0.4, vk_percent: 6, vkr_percent: 1, pfe_kw: 0, i0_percent: 0, vector_group: 'Dyn11', tap_side: 'hv', tap_pos: 0, tap_neutral: 0, tap_min: 0, tap_max: 0, tap_step_percent: 0 },
+    defaults: { hv_bus: null, lv_bus: null, sn_mva: 2, vn_hv_kv: 10.5, vn_lv_kv: 0.4, vk_percent: 6, vkr_percent: 1, pfe_kw: 0, i0_percent: 0, vector_group: 'Dyn11', tap_side: 'hv', tap_pos: 0, tap_neutral: 0, tap_min: 0, tap_max: 0, tap_step_percent: 0, hv_neutral: 'solid', lv_neutral: 'solid', neutral_r_ohm: null, vk0_percent: null, vkr0_percent: null, mag0_percent: 100, si0_hv_partial: 0.9 },
   },
   load: {
     kind: 'load', coll: 'loads', label: '负荷', prefix: 'LD',
@@ -106,14 +124,29 @@ export const KINDS: Record<Kind, KindDef> = {
   syncgen: {
     kind: 'syncgen', coll: 'syncgens', label: '同步发电机', prefix: 'G',
     terminals: [{ field: 'bus', handle: 't', label: '接入母线' }],
-    fields: [n('p_mw', '有功设定', 'MW'), n('vm_pu', '电压设定', 'pu'), n('sn_mva', '额定容量', 'MVA'), n('droop_percent', '调差系数', '%')],
-    defaults: { bus: null, p_mw: 0, vm_pu: 1, sn_mva: 2, droop_percent: 4 },
+    fields: [n('p_mw', '有功设定', 'MW'), n('vm_pu', '电压设定', 'pu'), n('sn_mva', '额定容量', 'MVA'), n('droop_percent', '调差系数', '%'),
+      n('xdss_pu', '超瞬态电抗 xd″', 'pu'), n('cos_phi', '额定功率因数', '')],
+    defaults: { bus: null, p_mw: 0, vm_pu: 1, sn_mva: 2, droop_percent: 4, xdss_pu: 0.2, rdss_ohm: 0, cos_phi: 0.8 },
   },
   switch: {
     kind: 'switch', coll: 'switches', label: '开关', prefix: 'QF',
     terminals: [{ field: 'bus_a', handle: 't', label: '母线 A' }, { field: 'bus_b', handle: 'b', label: '母线 B' }],
-    fields: [{ key: 'closed', label: '合闸', type: 'bool' }],
-    defaults: { bus_a: null, bus_b: null, closed: true },
+    fields: [
+      { key: 'closed', label: '合闸', type: 'bool' },
+      { key: 'type', label: '类型', type: 'select', options: [{ value: 'CB', label: '断路器' }, { value: 'DS', label: '隔离开关' }, { value: 'LBS', label: '负荷开关' }] },
+      n('ik_break_ka', '额定开断电流', 'kA', { nullable: true, hint: '短路计算后自动校核' }),
+      n('ip_make_ka', '额定关合电流（峰值）', 'kA', { nullable: true }),
+    ],
+    defaults: { bus_a: null, bus_b: null, closed: true, type: 'CB', ik_break_ka: null, ip_make_ka: null },
+  },
+  grounding: {
+    kind: 'grounding', coll: 'grounding_devices', label: '接地装置', prefix: 'GD',
+    terminals: [{ field: 'bus', handle: 't', label: '接入母线' }],
+    fields: [
+      { key: 'mode', label: '方式', type: 'select', options: [{ value: 'resistance', label: '接地变 + 电阻' }, { value: 'resonant', label: '接地变 + 消弧线圈' }] },
+      n('r_ohm', '接地电阻', 'Ω', { nullable: true }),
+    ],
+    defaults: { bus: null, mode: 'resistance', r_ohm: 10 },
   },
 }
 
@@ -135,3 +168,6 @@ export function vnColor(vn: number): string {
 
 export const fmt = (v: number | null | undefined, d = 2): string =>
   v === null || v === undefined || Number.isNaN(v) ? '–' : v.toFixed(d)
+
+// 运行方式可覆盖的字段，与后端 SCENARIO_FIELDS 一致
+export const SCENARIO_FIELDS = ['in_service', 'closed', 'p_mw', 'q_mvar', 'tap_pos', 'vm_pu', 'hv_neutral', 'lv_neutral', 'control']

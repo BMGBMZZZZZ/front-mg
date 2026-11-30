@@ -1,6 +1,6 @@
 // 与后端 mgsim/model.py 的规范数据模型一一对应。
 export type Kind =
-  | 'bus' | 'ext_grid' | 'line' | 'trafo' | 'load' | 'sgen' | 'storage' | 'syncgen' | 'switch'
+  | 'bus' | 'ext_grid' | 'line' | 'trafo' | 'load' | 'sgen' | 'storage' | 'syncgen' | 'switch' | 'grounding'
 
 export interface El {
   id: string
@@ -27,13 +27,19 @@ export interface Meta {
   sn_base_mva: number
   voltage_limits: VoltageLimit[]
   max_loading_percent: number
+  grounding: { vn_min_kv: number; vn_max_kv: number; mode: string }[]
+  lv_tol_percent: 6 | 10
+  sc_tk_s: number
   notes: string
 }
 
 export type CollKey =
   | 'buses' | 'ext_grids' | 'lines' | 'trafos' | 'loads' | 'sgens' | 'storages' | 'syncgens' | 'switches'
+  | 'grounding_devices'
 
-export type Model = { schema_version: string; meta: Meta } & Record<CollKey, El[]>
+export type OpState = Record<string, Record<string, unknown>>
+export interface Scenario { id: string; name: string; state: OpState }
+export type Model = { schema_version: string; meta: Meta; scenarios: Scenario[] } & Record<CollKey, El[]>
 
 export interface Issue {
   severity: 'error' | 'warning' | 'info'
@@ -105,4 +111,40 @@ export interface Capabilities {
   reason: string
   loadflow: boolean
   notes: string[]
+}
+
+export interface ScValue { ikss_ka: number | null; ip_ka: number | null; ith_ka: number | null }
+export interface BusSc {
+  island: number
+  vn_kv: number
+  method: 'iec60909' | 'estimate' | 'none'
+  values: Record<string, Record<string, ScValue>>
+  earth_ic_a: number | null
+  earth_ir_a: number | null
+}
+export interface ScResult { engine: string; engine_version: string; standard: string; buses: Record<string, BusSc>; issues: Issue[] }
+export interface Zone {
+  index: number; island: number; vn_kv: number; buses: string[]; design: string
+  points: { element: string; mode: string; r_ohm: number | null }[]
+  ok: boolean; c0_total_uf: number; c0_assumed: boolean; ic_a: number | null; ir_a: number | null; effective: boolean
+}
+export interface N1Row {
+  element: string; kind: string; name: string; converged: boolean; islanded: boolean; delta_f_hz: number | null
+  lost_load_mw: number; min_vm_pu: number | null; min_vm_bus: string | null
+  max_loading_percent: number | null; max_loading_element: string | null
+  violations: number; grounding_errors: number; severity: number
+}
+export interface EnvelopeRow {
+  bus: string; vn_kv: number; ik_max_ka: number | null; ik_max_case: string; ip_max_ka: number | null
+  ik_min_ka: number | null; ik_min_case: string; ratio: number | null; has_estimate: boolean
+}
+export interface ScenarioSummary {
+  id: string; name: string; ran: boolean; converged: boolean; modes: string[]; delta_f_hz: number | null
+  p_grid_mw: number | null; losses_mw: number | null; min_vm_pu: number | null; max_vm_pu: number | null
+  max_loading_percent: number | null; errors: number; warnings: number; issues: Issue[]
+}
+export interface BatchResult { scenarios: ScenarioSummary[]; envelope: EnvelopeRow[] }
+export interface TypicalValue {
+  key: string; group: string; name: string; value: number | null; min: number | null; max: number | null
+  unit: string; applies: string; basis: string; grade: string; verified: boolean; note: string
 }

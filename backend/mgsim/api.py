@@ -7,11 +7,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, storage
+from . import __version__, storage, typical_values
+from .analysis import BatchResult, N1Result, run_batch, run_n1
+from .grounding import Zone, analyse_grounding
 from .engines import ENGINES, EngineUnavailable
 from .examples import EXAMPLES
 from .model import NetworkModel
-from .results import LoadflowResult
+from .results import LoadflowResult, ShortCircuitResult
 from .validate import Issue, has_errors, validate_model
 
 app = FastAPI(title="front-mg 计算服务", version=__version__)
@@ -68,6 +70,57 @@ def loadflow(req: LoadflowRequest):
     except EngineUnavailable as exc:
         raise HTTPException(503, str(exc))
     return LoadflowResponse(ran=True, validation=issues, result=result)
+
+
+class ScResponse(BaseModel):
+    ran: bool
+    validation: list[Issue]
+    result: ShortCircuitResult | None = None
+    zones: list[Zone] = []
+
+
+def _engine(name: str):
+    engine = ENGINES.get(name)
+    if engine is None:
+        raise HTTPException(400, f"未知引擎：{name}")
+    return engine
+
+
+@app.post("/api/shortcircuit", response_model=ScResponse)
+def shortcircuit(req: LoadflowRequest):
+    engine = _engine(req.engine)
+    issues = validate_model(req.model)
+    if has_errors(issues):
+        return ScResponse(ran=False, validation=issues)
+    try:
+        result = engine.run_shortcircuit(req.model)
+    except EngineUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    return ScResponse(ran=True, validation=issues, result=result, zones=analyse_grounding(req.model)[0])
+
+
+@app.post("/api/n1", response_model=N1Result)
+def n1(req: LoadflowRequest):
+    engine = _engine(req.engine)
+    if has_errors(validate_model(req.model)):
+        raise HTTPException(422, "模型存在错误，请先通过校验")
+    try:
+        return run_n1(req.model, engine)
+    except EngineUnavailable as exc:
+        raise HTTPException(503, str(exc))
+
+
+@app.post("/api/batch", response_model=BatchResult)
+def batch(req: LoadflowRequest):
+    try:
+        return run_batch(req.model, _engine(req.engine))
+    except EngineUnavailable as exc:
+        raise HTTPException(503, str(exc))
+
+
+@app.get("/api/typical-values")
+def get_typical_values():
+    return typical_values.LIBRARY
 
 
 @app.get("/api/projects")

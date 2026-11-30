@@ -19,7 +19,7 @@ class Issue(BaseModel):
 _BUS_REFS = {
     "ext_grids": ["bus"], "loads": ["bus"], "sgens": ["bus"], "storages": ["bus"],
     "syncgens": ["bus"], "lines": ["from_bus", "to_bus"], "trafos": ["hv_bus", "lv_bus"],
-    "switches": ["bus_a", "bus_b"],
+    "switches": ["bus_a", "bus_b"], "grounding_devices": ["bus"],
 }
 
 
@@ -104,9 +104,16 @@ def validate_model(model: NetworkModel) -> list[Issue]:
         elif isl.mode == "island":
             add("info", "ISLANDED", isl.buses[0],
                 f"{label} 处于孤岛运行，构网源：{', '.join(isl.forming)}。"
-                "P0 尚未检查孤岛后的中性点接地，须人工确认")
+                "各接地区的中性点接地检查结果见下")
+    if not has_errors(issues):
+        from .grounding import analyse_grounding  # 避免循环导入
+        issues.extend(analyse_grounding(model)[1])
+    scen_ids = [s.id for s in model.scenarios]
+    for i in {x for x in scen_ids if scen_ids.count(x) > 1}:
+        add("error", "DUP_SCENARIO", None, f"运行方式标识重复：{i}")
     return issues
 
 
 def has_errors(issues: list[Issue]) -> bool:
-    return any(i.severity == "error" for i in issues)
+    """是否存在阻止计算的错误。失去接地点（NO_GROUND）是运行问题，不妨碍潮流与短路计算。"""
+    return any(i.severity == "error" and i.code != "NO_GROUND" for i in issues)

@@ -63,3 +63,27 @@ class LoadflowResult(BaseModel):
     branches: dict[str, BranchResult] = Field(default_factory=dict)
     injections: dict[str, InjectionResult] = Field(default_factory=dict)
     issues: list[Issue] = Field(default_factory=list)
+
+
+class ScValue(BaseModel):
+    ikss_ka: Optional[float] = None
+    ip_ka: Optional[float] = None
+    ith_ka: Optional[float] = None
+
+
+class BusScResult(BaseModel):
+    island: int
+    vn_kv: float
+    method: str  # iec60909 | estimate | none
+    # values[故障类型][max|min]
+    values: dict[str, dict[str, ScValue]] = Field(default_factory=dict)
+    earth_ic_a: Optional[float] = None  # 非有效接地系统的单相接地电容电流
+    earth_ir_a: Optional[float] = None  # 电阻接地系统的单相接地电流电阻分量
+
+
+class ShortCircuitResult(BaseModel):
+    engine: str
+    engine_version: str
+    standard: str
+    buses: dict[str, BusScResult] = Field(default_factory=dict)
+    issues: list[Issue] = Field(default_factory=list)

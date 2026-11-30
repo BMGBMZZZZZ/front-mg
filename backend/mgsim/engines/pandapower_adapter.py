@@ -16,10 +16,12 @@ import math
 import re
 
 import pandapower as pp
+import pandapower.shortcircuit as ppsc
 
 from ..model import NetworkModel
-from ..results import (BranchResult, BusResult, InjectionResult, IslandResult,
-                       LoadflowResult)
+from ..grounding import analyse_grounding, parse_vector_group
+from ..results import (BranchResult, BusResult, BusScResult, InjectionResult, IslandResult,
+                       LoadflowResult, ScValue, ShortCircuitResult)
 from ..topology import Island, find_islands
 from ..validate import Issue
 from .base import Capabilities, EngineAdapter
@@ -41,9 +43,10 @@ class PandapowerAdapter(EngineAdapter):
     def capabilities(self) -> Capabilities:
         return Capabilities(
             name=self.name, label="pandapower", available=True, version=pp.__version__,
-            loadflow=True, loadflow_islanded=True,
-            notes=["P0 仅开放对称潮流；短路与时序在后续阶段接入",
-                   "孤岛潮流只含有功-频率下垂的稳态分担"],
+            loadflow=True, loadflow_islanded=True, shortcircuit_iec60909=True,
+            notes=["孤岛潮流只含有功-频率下垂的稳态分担",
+                   "短路按 IEC 60909 等效电压源法；纯逆变器孤岛只给限流倍数叠加的估算值",
+                   "时序潮流在后续阶段接入"],
         )
 
     # ------------------------------------------------------------------ build
@@ -274,3 +277,226 @@ class PandapowerAdapter(EngineAdapter):
             ir.f_hz = meta.f_hz + ir.delta_f_hz
         else:
             ir.f_hz, ir.delta_f_hz = meta.f_hz, 0.0
+
+
+# ---------------------------------------------------------------- short circuit
+def _pp_vector_group(tr) -> str | None:
+    """pandapower 的零序模型用不带钟点数的联结组；中性点非直接接地的星形按不接地处理。"""
+    vg = parse_vector_group(tr.vector_group)
+    if vg is None:
+        return None
+    hv, lv = vg
+    if hv in ("YN", "ZN") and tr.hv_neutral != "solid":
+        hv = hv[0]
+    if lv in ("yn", "zn") and tr.lv_neutral != "solid":
+        lv = lv[0]
+    return hv + lv
+
+
+def _build_sc_net(model: NetworkModel, isl: Island, case: str, zero_seq: bool):
+    """短路计算网络。返回 (net, bus_idx, notes)。负荷不计；case=min 时不计逆变型电源。"""
+    net = pp.create_empty_network(f_hz=model.meta.f_hz, sn_mva=model.meta.sn_base_mva)
+    bs = set(isl.buses)
+    notes: list[str] = []
+    bus_idx = {b.id: pp.create_bus(net, vn_kv=b.vn_kv, name=b.id) for b in model.buses if b.id in bs}
+    vn = {b.id: b.vn_kv for b in model.buses}
+
+    for g in model.ext_grids:
+        if not (g.in_service and g.bus in bs):
+            continue
+        sk = g.sk_max_mva if case == "max" else g.sk_min_mva
+        rx = g.rx_max if case == "max" else g.rx_min
+        x0x = g.x0x_max if case == "max" else g.x0x_min
+        r0x0 = g.r0x0_max if case == "max" else g.r0x0_min
+        if sk is None:
+            raise ValueError(f"{g.name or g.id} 未给出{'最大' if case == 'max' else '最小'}方式短路容量")
+        if rx is None:
+            rx = 0.1
+            notes.append(f"{g.name or g.id} 未给出 R/X，按 0.1 假设")
+        if zero_seq and (x0x is None or r0x0 is None):
+            x0x, r0x0 = x0x if x0x is not None else 1.0, r0x0 if r0x0 is not None else rx
+            notes.append(f"{g.name or g.id} 未给出零序参数，按 X0/X1 = 1、R0/X0 = R/X 假设")
+        kw = dict(s_sc_max_mva=sk, s_sc_min_mva=sk, rx_max=rx, rx_min=rx)
+        if zero_seq:
+            kw.update(x0x_max=x0x, r0x0_max=r0x0, x0x_min=x0x, r0x0_min=r0x0)
+        pp.create_ext_grid(net, bus_idx[g.bus], vm_pu=g.vm_pu, name=g.id, **kw)
+
+    for ln in model.lines:
+        if ln.in_service and ln.from_bus in bs and ln.to_bus in bs:
+            kw = {}
+            if zero_seq:
+                if ln.r0_ohm_per_km is None or ln.x0_ohm_per_km is None:
+                    raise ValueError(f"线路 {ln.name or ln.id} 缺零序阻抗 r0/x0")
+                kw = dict(r0_ohm_per_km=ln.r0_ohm_per_km, x0_ohm_per_km=ln.x0_ohm_per_km,
+                          c0_nf_per_km=ln.c0_nf_per_km if ln.c0_nf_per_km is not None else ln.c_nf_per_km)
+            pp.create_line_from_parameters(
+                net, bus_idx[ln.from_bus], bus_idx[ln.to_bus], length_km=ln.length_km,
+                r_ohm_per_km=ln.r_ohm_per_km, x_ohm_per_km=ln.x_ohm_per_km, c_nf_per_km=ln.c_nf_per_km,
+                max_i_ka=ln.max_i_ka, parallel=ln.parallel, endtemp_degree=ln.endtemp_degree,
+                name=ln.id, **kw)
+
+    for tr in model.trafos:
+        if tr.in_service and tr.hv_bus in bs and tr.lv_bus in bs:
+            kw = {}
+            if zero_seq:
+                vg = _pp_vector_group(tr)
+                if vg is None:
+                    raise ValueError(f"变压器 {tr.name or tr.id} 的联结组 {tr.vector_group!r} 无法识别")
+                kw = dict(vector_group=vg, vk0_percent=tr.vk0_percent or tr.vk_percent,
+                          vkr0_percent=tr.vkr0_percent if tr.vkr0_percent is not None else tr.vkr_percent,
+                          mag0_percent=tr.mag0_percent, mag0_rx=0.0, si0_hv_partial=tr.si0_hv_partial)
+            pp.create_transformer_from_parameters(
+                net, bus_idx[tr.hv_bus], bus_idx[tr.lv_bus], sn_mva=tr.sn_mva, vn_hv_kv=tr.vn_hv_kv,
+                vn_lv_kv=tr.vn_lv_kv, vk_percent=tr.vk_percent, vkr_percent=tr.vkr_percent,
+                pfe_kw=tr.pfe_kw, i0_percent=tr.i0_percent,
+                shift_degree=_shift_degree(tr.vector_group), name=tr.id, **kw)
+
+    for sw in model.switches:
+        if sw.in_service and sw.closed and sw.bus_a in bs and sw.bus_b in bs and sw.bus_a != sw.bus_b:
+            pp.create_switch(net, bus_idx[sw.bus_a], bus_idx[sw.bus_b], et="b", closed=True)
+
+    for g in model.syncgens:
+        if g.in_service and g.bus in bs:
+            pp.create_gen(net, bus_idx[g.bus], p_mw=g.p_mw, vm_pu=g.vm_pu, sn_mva=g.sn_mva,
+                          vn_kv=vn[g.bus], xdss_pu=g.xdss_pu, rdss_ohm=g.rdss_ohm, cos_phi=g.cos_phi,
+                          name=g.id)
+    if case == "max":
+        for el in list(model.sgens) + list(model.storages):
+            if el.in_service and el.bus in bs and el.k_fault:
+                pp.create_sgen(net, bus_idx[el.bus], p_mw=0.0, sn_mva=el.sn_mva, k=el.k_fault,
+                               rx=0.1, current_source=True, name=el.id)
+    return net, bus_idx, notes
+
+
+def _island_bound(model: NetworkModel, isl: Island, sources, stiff: bool) -> dict[str, float]:
+    """纯逆变器孤岛的三相短路电流边界。
+
+    把 sources 中的每台逆变器换成其出口母线上的等效电压源后按等效电压源法求解：
+    stiff=True 时短路容量取极大值（出口电压刚性，得上界的网络限制部分）；
+    stiff=False 时短路容量取 k·Sn（内电势串联 1/k 标幺阻抗，出口短路恰为 k·In，得下界）。
+    """
+    if not sources:
+        return {}
+    net = pp.create_empty_network(f_hz=model.meta.f_hz, sn_mva=model.meta.sn_base_mva)
+    bs = set(isl.buses)
+    bus_idx = {b.id: pp.create_bus(net, vn_kv=b.vn_kv) for b in model.buses if b.id in bs}
+    for ln in model.lines:
+        if ln.in_service and ln.from_bus in bs and ln.to_bus in bs:
+            pp.create_line_from_parameters(
+                net, bus_idx[ln.from_bus], bus_idx[ln.to_bus], length_km=ln.length_km,
+                r_ohm_per_km=ln.r_ohm_per_km, x_ohm_per_km=ln.x_ohm_per_km, c_nf_per_km=ln.c_nf_per_km,
+                max_i_ka=ln.max_i_ka, parallel=ln.parallel, endtemp_degree=ln.endtemp_degree)
+    for tr in model.trafos:
+        if tr.in_service and tr.hv_bus in bs and tr.lv_bus in bs:
+            pp.create_transformer_from_parameters(
+                net, bus_idx[tr.hv_bus], bus_idx[tr.lv_bus], sn_mva=tr.sn_mva, vn_hv_kv=tr.vn_hv_kv,
+                vn_lv_kv=tr.vn_lv_kv, vk_percent=tr.vk_percent, vkr_percent=tr.vkr_percent,
+                pfe_kw=tr.pfe_kw, i0_percent=tr.i0_percent)
+    for sw in model.switches:
+        if sw.in_service and sw.closed and sw.bus_a in bs and sw.bus_b in bs and sw.bus_a != sw.bus_b:
+            pp.create_switch(net, bus_idx[sw.bus_a], bus_idx[sw.bus_b], et="b", closed=True)
+    for e in sources:
+        sk = 1e7 if stiff else e.k_fault * e.sn_mva
+        pp.create_ext_grid(net, bus_idx[e.bus], s_sc_max_mva=sk, s_sc_min_mva=sk, rx_max=0.1, rx_min=0.1)
+    try:
+        ppsc.calc_sc(net, fault="3ph", case="max" if stiff else "min",
+                     lv_tol_percent=model.meta.lv_tol_percent)
+    except Exception:
+        return {}
+    return {b: v for b, i in bus_idx.items() if (v := _num(net.res_bus_sc.ikss_ka[i])) is not None}
+
+
+def _run_shortcircuit(self, model: NetworkModel) -> ShortCircuitResult:
+    meta = model.meta
+    res = ShortCircuitResult(engine=self.name, engine_version=pp.__version__,
+                             standard="GB/T 15544.1 / IEC 60909-0")
+    zones, _ = analyse_grounding(model)
+    zone_of = {b: z for z in zones for b in z.buses}
+    vn = {b.id: b.vn_kv for b in model.buses}
+    name = {b.id: b.name or b.id for b in model.buses}
+
+    def warn(sev, code, el, msg):
+        res.issues.append(Issue(severity=sev, code=code, element=el, message=msg))
+
+    converters = [e for e in list(model.sgens) + list(model.storages) if e.in_service]
+    missing_k = [e for e in converters if not e.k_fault]
+    if missing_k:
+        warn("warning", "NO_K_FAULT", missing_k[0].id,
+             "以下逆变型电源未给出故障电流倍数（厂家数据），其短路贡献未计入："
+             + "、".join(e.name or e.id for e in missing_k))
+
+    for isl in find_islands(model):
+        if isl.mode == "dead":
+            continue
+        for b in isl.buses:
+            z = zone_of.get(b)
+            res.buses[b] = BusScResult(island=isl.index, vn_kv=vn[b], method="none",
+                                       earth_ic_a=z.ic_a if z else None, earth_ir_a=z.ir_a if z else None)
+        has_sync = any(g.in_service and g.bus in set(isl.buses) for g in model.syncgens)
+
+        if isl.mode == "island" and not has_sync:
+            # 纯逆变器孤岛：等效电压源法的前提不成立，只给限流倍数叠加的上限估算
+            bs = set(isl.buses)
+            mine = [e for e in converters if e.bus in bs and e.k_fault]
+            gfm = [e for e in mine if getattr(e, "control", None) == "gfm"]
+            s_max = sum(e.k_fault * e.sn_mva for e in mine)
+            upper = _island_bound(model, isl, mine, stiff=True)
+            lower = _island_bound(model, isl, gfm, stiff=False)
+            for b in isl.buses:
+                r = res.buses[b]
+                r.method = "estimate"
+                cap = s_max / (math.sqrt(3) * vn[b]) if s_max else None
+                hi = min(x for x in (cap, upper.get(b)) if x is not None) if cap else None
+                r.values["3ph"] = {"max": ScValue(ikss_ka=hi), "min": ScValue(ikss_ka=lower.get(b))}
+            warn("warning", "SC_ESTIMATE", isl.buses[0],
+                 f"电气岛 {isl.index + 1} 为纯逆变器孤岛，IEC 60909 等效电压源法不适用，三相短路电流只给上下界估算。"
+                 "上界：取「全部逆变型电源限流电流之和（恒流源）」与「电源出口电压刚性时经网络阻抗的短路电流」两者较小值；"
+                 "下界：只计构网型电源，按内电势串联 1/k 标幺阻抗的电压源计算。真实值在两者之间，取决于限流控制策略。"
+                 "不对称故障未给出。须以厂家数据和暂态仿真验证")
+            continue
+
+        for fault in ("3ph", "2ph", "1ph"):
+            for case in ("max", "min"):
+                try:
+                    net, bus_idx, notes = _build_sc_net(model, isl, case, zero_seq=fault == "1ph")
+                    ppsc.calc_sc(net, fault=fault, case=case, ip=True, ith=True, tk_s=meta.sc_tk_s,
+                                 lv_tol_percent=meta.lv_tol_percent, branch_results=False)
+                except Exception as exc:
+                    warn("warning", "SC_SKIPPED", isl.buses[0],
+                         f"电气岛 {isl.index + 1} 的{_FAULT_CN[fault]}（{'最大' if case == 'max' else '最小'}）未计算：{exc}")
+                    continue
+                for n in notes:
+                    if not any(i.message == n for i in res.issues):
+                        warn("info", "SC_ASSUMPTION", None, n)
+                for b, i in bus_idx.items():
+                    r = res.buses[b]
+                    z = zone_of.get(b)
+                    if fault == "1ph" and not (z and z.effective):
+                        continue  # 非有效接地系统的单相接地不按短路处理，见 earth_ic_a / earth_ir_a
+                    row = net.res_bus_sc.loc[i]
+                    r.method = "iec60909"
+                    r.values.setdefault(fault, {})[case] = ScValue(
+                        ikss_ka=_num(row.ikss_ka), ip_ka=_num(row.get("ip_ka", float("nan"))),
+                        ith_ka=_num(row.get("ith_ka", float("nan"))))
+
+    # 断路器开断与关合能力校核（以 Ik″ 代替开断电流 Ib，偏保守）
+    for sw in model.switches:
+        if not sw.in_service or sw.type != "CB":
+            continue
+        ik = ip = 0.0
+        for b in (sw.bus_a, sw.bus_b):
+            for per_case in (res.buses[b].values.values() if b in res.buses else []):
+                v = per_case.get("max")
+                if v:
+                    ik, ip = max(ik, v.ikss_ka or 0), max(ip, v.ip_ka or 0)
+        if sw.ik_break_ka and ik > sw.ik_break_ka:
+            warn("error", "CB_BREAK", sw.id, f"{sw.name or sw.id} 处最大短路电流 Ik″ = {ik:.2f} kA，"
+                                            f"超过额定开断电流 {sw.ik_break_ka:g} kA")
+        if sw.ip_make_ka and ip > sw.ip_make_ka:
+            warn("error", "CB_MAKE", sw.id, f"{sw.name or sw.id} 处峰值短路电流 ip = {ip:.2f} kA，"
+                                           f"超过额定关合电流 {sw.ip_make_ka:g} kA")
+    return res
+
+
+_FAULT_CN = {"3ph": "三相短路", "2ph": "两相短路", "1ph": "单相接地短路"}
+PandapowerAdapter.run_shortcircuit = _run_shortcircuit

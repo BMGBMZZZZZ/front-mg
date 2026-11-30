@@ -95,3 +95,10 @@ table.mini input { width: 56px; padding: 2px 4px; border: 1px solid var(--line);
 .react-flow__handle.term.open { border-color: var(--bad); background: #fde8e8; }
 .rot90 { transform: rotate(-90deg); }
 .device-label.above { left: 50%; top: auto; bottom: 48px; transform: translateX(-50%); align-items: center; }
+.sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+.bus-sc { position: absolute; right: 0; top: 25px; white-space: nowrap; font-size: 11.5px; color: #7c2d12; font-variant-numeric: tabular-nums; pointer-events: none; }
+.tag { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 11px; background: #eef1f5; color: var(--muted); }
+.tag.est, .tag.假设 { background: #fef3c7; color: #92400e; }
+.tag.规程 { background: #dbeafe; color: #1e40af; }
+.results td.wrap { white-space: normal; min-width: 220px; }
+.sev-0 { color: var(--ok); } .sev-1 { color: #b45309; } .sev-2, .sev-3 { color: var(--bad); font-weight: 600; }

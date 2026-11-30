@@ -9,13 +9,14 @@ import { Symbol } from './symbols'
 export const BusNode = memo(function BusNode({ id, selected }: NodeProps) {
   const el = useStore((s) => s.index[id]?.el)
   const res = useStore((s) => s.result?.buses[id])
+  const sc = useStore((s) => s.sc?.buses[id])
   const stale = useStore((s) => s.stale)
   if (!el) return null
   const vn = el.vn_kv as number
   const dead = !el.in_service || (res && !res.energized)
   return (
     <div className={`bus ${selected ? 'selected' : ''}`} style={{ height: BUS_H, background: dead ? 'var(--dead)' : vnColor(vn) }}>
-      <NodeResizer isVisible={selected} minWidth={60} minHeight={BUS_H} maxHeight={BUS_H} lineClassName="bus-resize-line" handleClassName="bus-resize-handle" />
+      <NodeResizer isVisible={selected} minWidth={el.kind === 'node' ? 14 : 60} minHeight={BUS_H} maxHeight={BUS_H} lineClassName="bus-resize-line" handleClassName="bus-resize-handle" />
       <Handle id="bar" type="target" position={Position.Top} className="bus-handle" />
       <div className="bus-label">
         <b>{el.name || el.id}</b> <span className="muted">{vn} kV</span>
@@ -26,6 +27,11 @@ export const BusNode = memo(function BusNode({ id, selected }: NodeProps) {
         </div>
       )}
       {res && !res.energized && <div className={`bus-result bad ${stale ? 'stale' : ''}`}>失电</div>}
+      {sc?.values['3ph']?.max?.ikss_ka != null && (
+        <div className={`bus-sc ${stale ? 'stale' : ''}`}>
+          Ik″ {fmt(sc.values['3ph'].max.ikss_ka)} kA{sc.method === 'estimate' ? '（估算）' : ''}
+        </div>
+      )}
     </div>
   )
 })
@@ -42,6 +48,7 @@ function setpoint(kind: Kind, el: Record<string, unknown>): string {
     case 'line': return `${el.length_km} km${(el.parallel as number) > 1 ? ` × ${el.parallel}` : ''}`
     case 'switch': return el.closed ? '合' : '分'
     case 'ext_grid': return el.sk_max_mva ? `Sk″ ${el.sk_max_mva} MVA` : ''
+    case 'grounding': return el.mode === 'resonant' ? '消弧线圈' : `电阻 ${el.r_ohm ?? '–'} Ω`
     default: return ''
   }
 }

@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from pydantic import BaseModel, Field
 
 from ..model import NetworkModel
-from ..results import LoadflowResult
+from ..results import LoadflowResult, ShortCircuitResult
 
 
 class EngineUnavailable(RuntimeError):
@@ -37,3 +37,6 @@ class EngineAdapter(ABC):
 
     @abstractmethod
     def run_loadflow(self, model: NetworkModel) -> LoadflowResult: ...
+
+    def run_shortcircuit(self, model: NetworkModel) -> ShortCircuitResult:
+        raise EngineUnavailable(f"{self.name} 尚不支持短路计算")

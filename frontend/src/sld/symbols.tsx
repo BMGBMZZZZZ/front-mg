@@ -76,8 +76,26 @@ export function Symbol({ kind, el }: { kind: Kind; el: El }) {
       body = (
         <>
           <line x1="22" y1="0" x2="22" y2="13" {...S} />
-          <rect x="13" y="13" width="18" height="18" {...S} fill={el.closed ? 'currentColor' : 'var(--panel)'} />
+          {(el.type ?? 'CB') === 'CB'
+            ? <rect x="13" y="13" width="18" height="18" {...S} fill={el.closed ? 'currentColor' : 'var(--panel)'} />
+            : (
+              <>
+                <line x1="22" y1="13" x2="22" y2="31" stroke="var(--bg)" strokeWidth={4} />
+                <line x1="22" y1="31" x2={el.closed ? 22 : 33} y2="13" {...S} />
+                <line x1="17" y1="13" x2="27" y2="13" {...S} />
+                {el.type === 'LBS' && <circle cx="22" cy="31" r="3" fill="currentColor" />}
+              </>
+            )}
           <line x1="22" y1="31" x2="22" y2="44" {...S} />
+        </>
+      )
+      break
+    case 'grounding':
+      body = (
+        <>
+          <line x1="22" y1="0" x2="22" y2="8" {...S} />
+          <rect x="15" y="8" width="14" height="18" {...S} strokeDasharray={el.mode === 'resonant' ? '3 2' : undefined} />
+          <path d="M22 26 V32 M12 32 H32 M15 36 H29 M19 40 H25" {...S} />
         </>
       )
       break

@@ -3,8 +3,11 @@ import { applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react'
 import { create } from 'zustand'
 import { api } from './api'
-import { KINDS, KIND_LIST, newElement } from './schema'
-import type { Capabilities, CollKey, El, Issue, Kind, LoadflowResult, Meta, Model } from './types'
+import { KINDS, KIND_LIST, SCENARIO_FIELDS, newElement } from './schema'
+import type {
+  BatchResult, Capabilities, CollKey, El, Issue, Kind, LoadflowResult, Meta, Model, N1Row, OpState, ScResult,
+  TypicalValue, Zone,
+} from './types'
 
 export const BUS_H = 8
 export const DEVICE = 44
@@ -13,15 +16,22 @@ const LAYOUT_KEYS = new Set(['x', 'y', 'width', 'name', 'rot'])
 
 export function emptyModel(): Model {
   return {
-    schema_version: '0.1',
+    schema_version: '0.2',
     meta: {
       name: '未命名项目', standard: 'CN', f_hz: 50, sn_base_mva: 100, max_loading_percent: 100, notes: '',
+      lv_tol_percent: 10, sc_tk_s: 1,
+      grounding: [
+        { vn_min_kv: 0, vn_max_kv: 1, mode: 'solid' },
+        { vn_min_kv: 1, vn_max_kv: 100, mode: 'isolated' },
+        { vn_min_kv: 100, vn_max_kv: 1000, mode: 'solid' },
+      ],
       voltage_limits: [
         { vn_min_kv: 0, vn_max_kv: 20, lower_pct: -7, upper_pct: 7, basis: 'GB/T 12325-2008，20 kV 及以下三相' },
         { vn_min_kv: 20, vn_max_kv: 1000, lower_pct: -5, upper_pct: 5, basis: '默认假设（GB/T 12325-2008 仅规定正负偏差绝对值之和 ≤ 10 %）' },
       ],
     },
     buses: [], ext_grids: [], lines: [], trafos: [], loads: [], sgens: [], storages: [], syncgens: [], switches: [],
+    grounding_devices: [], scenarios: [],
   }
 }
 
@@ -105,6 +115,12 @@ interface State {
   engine: string
   validation: Issue[]
   result: LoadflowResult | null
+  sc: ScResult | null
+  zones: Zone[]
+  n1: N1Row[] | null
+  batch: BatchResult | null
+  typical: TypicalValue[]
+  tab: string
   stale: boolean
   busy: boolean
   status: string
@@ -123,6 +139,13 @@ interface State {
   setEngine: (name: string) => void
   runValidate: () => Promise<void>
   runLoadflow: () => Promise<void>
+  runShortCircuit: () => Promise<void>
+  runN1: () => Promise<void>
+  runBatch: () => Promise<void>
+  setTab: (tab: string) => void
+  saveScenario: (name: string) => void
+  applyScenario: (id: string) => void
+  deleteScenario: (id: string) => void
   save: () => Promise<void>
   open: (name: string) => Promise<void>
   loadExample: () => Promise<void>
@@ -137,7 +160,7 @@ export const useStore = create<State>((set, get) => {
       index: buildIndex(model),
       nodes: opts.structural ? buildNodes(model, opts.nodes ?? s.nodes) : opts.nodes ?? s.nodes,
       edges: opts.structural ? buildEdges(model) : s.edges,
-      stale: s.stale || (!!opts.electrical && s.result !== null),
+      stale: s.stale || (!!opts.electrical && !!(s.result || s.sc || s.n1 || s.batch)),
     })
   }
 
@@ -155,11 +178,12 @@ export const useStore = create<State>((set, get) => {
   return {
     model: emptyModel(), index: {}, nodes: [], edges: [], selectedId: null,
     engines: [], engine: 'pandapower', validation: [], result: null, stale: false,
+    sc: null, zones: [], n1: null, batch: null, typical: [], tab: 'msg',
     busy: false, status: '就绪', fitToken: 0,
 
     init: async () => {
       try {
-        set({ engines: await api.engines() })
+        set({ engines: await api.engines(), typical: await api.typical() })
       } catch (e) {
         set({ status: `无法连接计算服务：${(e as Error).message}` })
         return
@@ -172,7 +196,7 @@ export const useStore = create<State>((set, get) => {
     setModel: (model, status) =>
       set((s) => ({
         model, index: buildIndex(model), nodes: buildNodes(model), edges: buildEdges(model),
-        selectedId: null, validation: [], result: null, stale: false,
+        selectedId: null, validation: [], result: null, stale: false, sc: null, zones: [], n1: null, batch: null,
         status: status ?? s.status, fitToken: s.fitToken + 1,
       })),
 
@@ -287,6 +311,74 @@ export const useStore = create<State>((set, get) => {
             : '潮流未全部收敛，见提示信息',
         })
       }),
+
+    runShortCircuit: () =>
+      guard('短路计算', async () => {
+        const { model, engine } = get()
+        const r = await api.shortcircuit(model, engine)
+        if (!r.ran || !r.result) {
+          set({ validation: r.validation, sc: null, status: '模型存在错误，未计算' })
+          return
+        }
+        set({ validation: r.validation, sc: r.result, zones: r.zones, stale: false, tab: 'sc', status: `短路计算完成（${r.result.standard}）` })
+      }),
+
+    runN1: () =>
+      guard('N-1 校验', async () => {
+        const { model, engine } = get()
+        const r = await api.n1(model, engine)
+        const bad = r.rows.filter((x) => x.severity > 0).length
+        set({ n1: r.rows, stale: false, tab: 'n1', status: `N-1 完成：${r.rows.length} 个开断，${bad} 个有问题` })
+      }),
+
+    runBatch: () =>
+      guard('批量计算', async () => {
+        const { model, engine } = get()
+        const batch = await api.batch(model, engine)
+        set({ batch, stale: false, tab: 'batch', status: `批量计算完成：${batch.scenarios.length} 个运行方式` })
+      }),
+
+    setTab: (tab) => set({ tab }),
+
+    saveScenario: (name) => {
+      const { model } = get()
+      const state: OpState = {}
+      for (const def of KIND_LIST) {
+        for (const el of model[def.coll]) {
+          state[el.id] = Object.fromEntries(SCENARIO_FIELDS.filter((f) => f in el).map((f) => [f, el[f]]))
+        }
+      }
+      const existing = model.scenarios.find((s) => s.name === name)
+      let i = model.scenarios.length + 1
+      while (model.scenarios.some((s) => s.id === `S${i}`)) i += 1
+      const scenarios = existing
+        ? model.scenarios.map((s) => (s === existing ? { ...s, state } : s))
+        : [...model.scenarios, { id: `S${i}`, name, state }]
+      commit({ ...model, scenarios })
+      set({ status: `已${existing ? '更新' : '保存'}运行方式"${name}"` })
+    },
+
+    applyScenario: (id) => {
+      const { model } = get()
+      const sc = model.scenarios.find((s) => s.id === id)
+      if (!sc) return
+      const next = { ...model }
+      for (const def of KIND_LIST) {
+        next[def.coll] = model[def.coll].map((el) => {
+          const st = sc.state[el.id]
+          if (!st) return el
+          const patch = Object.fromEntries(Object.entries(st).filter(([f]) => SCENARIO_FIELDS.includes(f) && f in el))
+          return { ...el, ...patch }
+        })
+      }
+      commit(next, { structural: true, electrical: true })
+      set({ status: `已套用运行方式"${sc.name}"` })
+    },
+
+    deleteScenario: (id) => {
+      const { model } = get()
+      commit({ ...model, scenarios: model.scenarios.filter((s) => s.id !== id) })
+    },
 
     save: () =>
       guard('保存', async () => {

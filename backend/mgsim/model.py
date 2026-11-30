@@ -10,11 +10,13 @@
 """
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "0.1"
+SCHEMA_VERSION = "0.2"
+
+Neutral = Literal["solid", "isolated", "resistance", "resonant"]
 
 
 class Base(BaseModel):
@@ -43,6 +45,23 @@ def default_voltage_limits() -> list[VoltageLimit]:
     ]
 
 
+class GroundingRule(Base):
+    """各电压等级的设计接地方式。"""
+
+    vn_min_kv: float
+    vn_max_kv: float
+    mode: Neutral
+
+
+def default_grounding() -> list[GroundingRule]:
+    # 默认假设：110 kV 及以上有效接地，3～66 kV 不接地，1 kV 以下直接接地（TN）。按项目修改。
+    return [
+        GroundingRule(vn_min_kv=0, vn_max_kv=1, mode="solid"),
+        GroundingRule(vn_min_kv=1, vn_max_kv=100, mode="isolated"),
+        GroundingRule(vn_min_kv=100, vn_max_kv=1000, mode="solid"),
+    ]
+
+
 class ProjectMeta(Base):
     name: str = "未命名项目"
     standard: Literal["CN", "IEC"] = "CN"
@@ -50,6 +69,10 @@ class ProjectMeta(Base):
     sn_base_mva: float = Field(100.0, gt=0, description="标幺值功率基准 Sb")
     voltage_limits: list[VoltageLimit] = Field(default_factory=default_voltage_limits)
     max_loading_percent: float = 100.0
+    grounding: list[GroundingRule] = Field(default_factory=default_grounding)
+    lv_tol_percent: Literal[6, 10] = Field(
+        10, description="低压系统电压容差，决定 IEC 60909 电压系数 cmax：6 % -> 1.05，10 % -> 1.10")
+    sc_tk_s: float = Field(1.0, gt=0, description="短路持续时间，用于热等效电流 Ith")
     notes: str = ""
 
 
@@ -65,6 +88,7 @@ class Element(Base):
 
 class Bus(Element):
     vn_kv: float = Field(gt=0)
+    kind: Literal["busbar", "node"] = Field("busbar", description="busbar 母线；node 连接点（间隔内节点）")
     width: float = 240.0
 
 
@@ -76,6 +100,10 @@ class ExternalGrid(Element):
     sk_min_mva: Optional[float] = Field(None, description="最小方式三相短路容量")
     rx_max: Optional[float] = None
     rx_min: Optional[float] = None
+    x0x_max: Optional[float] = Field(None, description="X0/X1（最大方式）")
+    r0x0_max: Optional[float] = None
+    x0x_min: Optional[float] = None
+    r0x0_min: Optional[float] = None
 
 
 class Line(Element):
@@ -87,6 +115,10 @@ class Line(Element):
     c_nf_per_km: float = Field(0.0, ge=0)
     max_i_ka: float = Field(0.4, gt=0)
     parallel: int = Field(1, ge=1)
+    r0_ohm_per_km: Optional[float] = Field(None, ge=0)
+    x0_ohm_per_km: Optional[float] = Field(None, ge=0)
+    c0_nf_per_km: Optional[float] = Field(None, ge=0)
+    endtemp_degree: float = Field(160.0, description="短路终了导体温度，最小短路电流计算用")
 
 
 class Transformer2W(Element):
@@ -106,6 +138,13 @@ class Transformer2W(Element):
     tap_min: int = 0
     tap_max: int = 0
     tap_step_percent: float = 0.0
+    vk0_percent: Optional[float] = Field(None, description="零序短路阻抗，缺省取 uk")
+    vkr0_percent: Optional[float] = None
+    mag0_percent: float = Field(100.0, description="零序励磁阻抗与零序短路阻抗之比")
+    si0_hv_partial: float = Field(0.9, ge=0, le=1)
+    hv_neutral: Neutral = Field("solid", description="高压侧中性点（仅 YN 联结有效）")
+    lv_neutral: Neutral = Field("solid", description="低压侧中性点（仅 yn/zn 联结有效）")
+    neutral_r_ohm: Optional[float] = Field(None, gt=0, description="中性点电阻（电阻接地时）")
 
 
 class Load(Element):
@@ -144,6 +183,9 @@ class SyncGen(Element):
     vm_pu: float = 1.0
     sn_mva: float = Field(1.0, gt=0)
     droop_percent: float = Field(4.0, gt=0)
+    xdss_pu: float = Field(0.2, gt=0, description="超瞬态电抗 xd″")
+    rdss_ohm: float = Field(0.0, ge=0)
+    cos_phi: float = Field(0.8, gt=0, le=1)
 
 
 class Switch(Element):
@@ -152,6 +194,30 @@ class Switch(Element):
     bus_a: Optional[str] = None
     bus_b: Optional[str] = None
     closed: bool = True
+    type: Literal["CB", "DS", "LBS"] = Field("CB", description="CB 断路器；DS 隔离开关；LBS 负荷开关")
+    ik_break_ka: Optional[float] = Field(None, gt=0, description="额定短路开断电流")
+    ip_make_ka: Optional[float] = Field(None, gt=0, description="额定短路关合电流（峰值）")
+
+
+class GroundingDevice(Element):
+    """接在母线上的接地装置：接地变压器配电阻或消弧线圈。"""
+
+    bus: Optional[str] = None
+    mode: Literal["resistance", "resonant"] = "resistance"
+    r_ohm: Optional[float] = Field(None, gt=0, description="接地电阻")
+
+
+# 运行方式可覆盖的字段（运行量），其余为设备固有参数
+SCENARIO_FIELDS = {"in_service", "closed", "p_mw", "q_mvar", "tap_pos", "vm_pu",
+                   "hv_neutral", "lv_neutral", "control"}
+
+
+class Scenario(Base):
+    """运行方式：全部元件运行量的快照。"""
+
+    id: str
+    name: str = ""
+    state: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class NetworkModel(Base):
@@ -166,10 +232,26 @@ class NetworkModel(Base):
     storages: list[Storage] = Field(default_factory=list)
     syncgens: list[SyncGen] = Field(default_factory=list)
     switches: list[Switch] = Field(default_factory=list)
+    grounding_devices: list[GroundingDevice] = Field(default_factory=list)
+    scenarios: list[Scenario] = Field(default_factory=list)
 
     def all_elements(self) -> list[Element]:
         out: list[Element] = []
-        for coll in (self.buses, self.ext_grids, self.lines, self.trafos, self.loads,
-                     self.sgens, self.storages, self.syncgens, self.switches):
+        for coll in (self.buses, self.ext_grids, self.lines, self.trafos, self.loads, self.sgens,
+                     self.storages, self.syncgens, self.switches, self.grounding_devices):
             out.extend(coll)
         return out
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        """当前全部元件的运行量。"""
+        return {e.id: {f: getattr(e, f) for f in SCENARIO_FIELDS if f in type(e).model_fields}
+                for e in self.all_elements()}
+
+    def with_state(self, state: dict[str, dict[str, Any]]) -> "NetworkModel":
+        """返回套用运行方式后的副本。只接受 SCENARIO_FIELDS 中的字段，其余忽略。"""
+        m = self.model_copy(deep=True)
+        for e in m.all_elements():
+            for f, v in state.get(e.id, {}).items():
+                if f in SCENARIO_FIELDS and f in type(e).model_fields:
+                    setattr(e, f, v)
+        return NetworkModel.model_validate(m.model_dump())
