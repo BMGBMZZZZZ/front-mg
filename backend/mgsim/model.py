@@ -14,7 +14,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "0.3"
+SCHEMA_VERSION = "0.4"
 
 Neutral = Literal["solid", "isolated", "resistance", "resonant"]
 
@@ -75,6 +75,15 @@ class DispatchSettings(Base):
     eff_discharge: float = Field(0.95, gt=0, le=1)
 
 
+class ControlSettings(Base):
+    """时序潮流的就地控制。open 为开环回放；closed 时元件上启用的控制才生效。"""
+
+    mode: Literal["open", "closed"] = "open"
+    vv_dead_pu: float = Field(0.02, ge=0, description="无功-电压特性死区半宽：|U-1| 小于该值时无功为零")
+    vv_full_pu: float = Field(0.06, gt=0, description="无功达到上限时的电压偏差 |U-1|")
+    max_iter: int = Field(40, ge=5, le=200, description="每个时步控制迭代（潮流重算）次数上限")
+
+
 class ProjectMeta(Base):
     name: str = "未命名项目"
     standard: Literal["CN", "IEC"] = "CN"
@@ -89,6 +98,7 @@ class ProjectMeta(Base):
     dispatch: DispatchSettings = Field(default_factory=DispatchSettings)
     ts_step_min: Literal[15, 60] = Field(15, description="时序计算步长")
     ts_days: Optional[int] = Field(None, ge=1, le=366, description="仿真天数；空则取最长曲线的长度")
+    ts_control: ControlSettings = Field(default_factory=ControlSettings)
     notes: str = ""
 
 
@@ -161,6 +171,9 @@ class Transformer2W(Element):
     hv_neutral: Neutral = Field("solid", description="高压侧中性点（仅 YN 联结有效）")
     lv_neutral: Neutral = Field("solid", description="低压侧中性点（仅 yn/zn 联结有效）")
     neutral_r_ohm: Optional[float] = Field(None, gt=0, description="中性点电阻（电阻接地时）")
+    oltc: bool = Field(False, description="有载调压：时序闭环控制中自动调档，控制低压侧母线电压")
+    oltc_vm_pu: float = Field(1.0, gt=0, description="有载调压电压整定值")
+    oltc_band_pu: float = Field(0.015, gt=0, description="有载调压死区半宽，应大于半个分接头级差")
 
 
 class Load(Element):
@@ -180,6 +193,9 @@ class StaticGen(Element):
     sn_mva: float = Field(1.0, gt=0)
     k_fault: Optional[float] = Field(None, description="故障电流倍数（厂家数据），短路计算用")
     profile: Optional[str] = Field(None, description="时序曲线；各时刻可发功率 = 设定值 × 曲线值")
+    q_mode: Literal["fixed", "volt_var"] = Field("fixed", description="fixed 定无功；volt_var 无功-电压下垂 Q(U)")
+    q_max_pct: float = Field(33.0, ge=0, le=100, description="无功上限占额定容量百分比（33 % 约对应功率因数 0.95）")
+    curtail_on_ov: bool = Field(False, description="过电压限发：并网母线电压超上限时降低有功")
 
 
 class Storage(Element):
@@ -193,6 +209,8 @@ class Storage(Element):
     vm_pu: float = Field(1.0, description="构网模式的电压设定")
     droop_percent: float = Field(1.0, gt=0, description="有功-频率下垂：额定功率对应的频率偏差占额定频率百分比")
     k_fault: Optional[float] = Field(None, description="限流倍数（厂家数据），短路计算用")
+    q_mode: Literal["fixed", "volt_var"] = Field("fixed", description="仅跟网型：volt_var 为无功-电压下垂 Q(U)")
+    q_max_pct: float = Field(33.0, ge=0, le=100)
 
 
 class SyncGen(Element):

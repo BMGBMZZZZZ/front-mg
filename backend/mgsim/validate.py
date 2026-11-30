@@ -69,6 +69,12 @@ def validate_model(model: NetworkModel) -> list[Issue]:
                     f"变压器 {tr.name or tr.id} {side}侧额定电压 {rated} kV 与母线 {v} kV 偏差超过 10 %")
         if tr.vn_hv_kv <= tr.vn_lv_kv:
             add("error", "TRAFO_SIDES", tr.id, f"变压器 {tr.name or tr.id} 高压侧额定电压不高于低压侧")
+        if tr.oltc and (tr.tap_step_percent <= 0 or tr.tap_max <= tr.tap_min):
+            add("warning", "OLTC_NO_TAP", tr.id, f"变压器 {tr.name or tr.id} 启用了有载调压，但没有定义分接头范围")
+        elif tr.oltc and tr.oltc_band_pu < 0.6 * tr.tap_step_percent / 100:
+            add("warning", "OLTC_BAND", tr.id,
+                f"变压器 {tr.name or tr.id} 的调压死区 ±{tr.oltc_band_pu:g} pu 小于分接头级差 "
+                f"{tr.tap_step_percent:g} % 的 0.6 倍，可能来回调档")
         if tr.vkr_percent > tr.vk_percent:
             add("error", "TRAFO_VK", tr.id, f"变压器 {tr.name or tr.id} 的 ukr 大于 uk")
 

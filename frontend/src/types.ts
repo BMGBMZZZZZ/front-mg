@@ -33,6 +33,7 @@ export interface Meta {
   dispatch: Dispatch
   ts_step_min: 15 | 60
   ts_days: number | null
+  ts_control: { mode: 'open' | 'closed'; vv_dead_pu: number; vv_full_pu: number; max_iter: number }
   notes: string
 }
 
@@ -168,9 +169,11 @@ export interface BalanceResult {
   series: Record<string, number[]>; kpis: Kpis; adequacy: Kpis; issues: Issue[]
 }
 export interface TsResult {
-  engine: string; step_min: number; n_steps: number
+  engine: string; control: 'open' | 'closed'; step_min: number; n_steps: number
+  extremes: Extreme[]
   series: Record<string, (number | null)[]>
   buses: Record<string, { vn_kv: number; vm_min: number | null; vm_max: number | null; vm_mean: number | null; hours_low: number; hours_high: number }>
-  branches: Record<string, { kind: string; loading_max: number | null; loading_mean: number | null; hours_over: number; e_loss_mwh: number }>
+  branches: Record<string, { kind: string; loading_max: number | null; loading_mean: number | null; hours_over: number; e_loss_mwh: number; tap_min: number | null; tap_max: number | null; tap_operations: number | null }>
   kpis: Kpis; balance: BalanceResult; issues: Issue[]
 }
+export interface Extreme { key: string; label: string; step: number; value: number; unit: string; state: OpState }

@@ -4,7 +4,7 @@ import { api } from '../api'
 import { C, LineChart, Spark } from '../charts/LineChart'
 import { fmt } from '../schema'
 import { useStore } from '../store'
-import type { Dispatch, Profile } from '../types'
+import type { Dispatch, Extreme, Profile } from '../types'
 
 const KIND_CN = { load: '负荷', pv: '光伏', wind: '风电', other: '其他' } as const
 
@@ -99,6 +99,18 @@ export function TimeView() {
   const name = (id: string) => s.index[id]?.el.name || id
   const issues = [...(b?.issues ?? []), ...(ts?.issues ?? [])]
   const perDay = (24 * 60) / meta.ts_step_min
+  const tapKeys = ts ? Object.keys(ts.series).filter((x) => x.startsWith('tap:')) : []
+  // 同一时步的多个极值合并成一个运行方式
+  const groups = (() => {
+    if (!ts) return []
+    const m = new Map<number, Extreme[]>()
+    for (const x of ts.extremes) m.set(x.step, [...(m.get(x.step) ?? []), x])
+    return [...m.entries()].sort((a, b) => a[0] - b[0]).map(([step, items]) => {
+      const min = step * ts.step_min
+      const time = `第 ${Math.floor(min / 1440) + 1} 天 ${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
+      return { step, items, time, state: items[0].state, name: `时序-${items.map((x) => x.label).join('+')}（${time}）` }
+    })
+  })()
 
   return (
     <div className="timeview">
@@ -166,6 +178,28 @@ export function TimeView() {
         <NumField label="充电效率" value={d.eff_charge} onCommit={(v) => setD({ eff_charge: v ?? 0.95 })} />
         <NumField label="放电效率" value={d.eff_discharge} onCommit={(v) => setD({ eff_discharge: v ?? 0.95 })} />
 
+        <h3>时序潮流控制</h3>
+        <label className="row" title="闭环时，元件属性中启用的有载调压、无功-电压下垂、过电压限发才生效"><span>控制方式</span>
+          <div className="ctl">
+            <select value={meta.ts_control.mode} onChange={(e) => s.setMeta({ ts_control: { ...meta.ts_control, mode: e.target.value as 'open' | 'closed' } })}>
+              <option value="open">开环回放</option><option value="closed">闭环（就地控制）</option>
+            </select>
+          </div>
+        </label>
+        {meta.ts_control.mode === 'closed' && (
+          <>
+            <NumField label="Q(U) 死区 ±" unit="pu" value={meta.ts_control.vv_dead_pu} hint="电压偏差小于该值时无功为零"
+              onCommit={(v) => s.setMeta({ ts_control: { ...meta.ts_control, vv_dead_pu: v ?? 0.02 } })} />
+            <NumField label="Q(U) 满发偏差" unit="pu" value={meta.ts_control.vv_full_pu} hint="电压偏差达到该值时无功到上限"
+              onCommit={(v) => s.setMeta({ ts_control: { ...meta.ts_control, vv_full_pu: v ?? 0.06 } })} />
+            <p className="hint">
+              已启用：有载调压 {s.model.trafos.filter((t) => t.oltc).length} 台 ·
+              Q(U) {[...s.model.sgens, ...s.model.storages].filter((e) => e.q_mode === 'volt_var').length} 台 ·
+              过电压限发 {s.model.sgens.filter((e) => e.curtail_on_ov).length} 台。在"网架与计算"的元件属性中开关。
+            </p>
+          </>
+        )}
+
         <div className="btns run">
           <button className="primary" disabled={s.busy} onClick={() => void s.runBalance()}>运行平衡</button>
           <button className="primary" disabled={s.busy} onClick={() => void s.runTimeseries()}
@@ -213,7 +247,7 @@ export function TimeView() {
         )}
         {ts && tk && (
           <>
-            <h3>时序潮流 <span className="muted">开环回放 · {ts.engine}</span></h3>
+            <h3>时序潮流 <span className="muted">{ts.control === 'closed' ? '闭环（就地控制）' : '开环回放'} · {ts.engine}</span></h3>
             <div className="tiles">
               <Tile label="电压越限时长" value={fmt(tk.hours_v_violation, 2)} unit="h" bad={(tk.hours_v_violation ?? 0) > 0} />
               <Tile label="过载时长" value={fmt(tk.hours_overload, 2)} unit="h" bad={(tk.hours_overload ?? 0) > 0} />
@@ -222,6 +256,13 @@ export function TimeView() {
               <Tile label="最大负载率" value={fmt(tk.loading_max, 1)} unit="%" />
               <Tile label="网损电量" value={fmt(tk.e_loss_mwh)} unit="MWh" note={`占用电量 ${fmt(tk.loss_pct_of_load)} %`} />
               <Tile label="下网电量偏差" value={fmt(tk.e_import_dev_mwh)} unit="MWh" note="时序潮流 − 铜板平衡；差值主要是网损" />
+              {ts.control === 'closed' && (
+                <>
+                  <Tile label="分接头动作" value={fmt(tk.tap_operations, 0)} unit="次" />
+                  <Tile label="网络限发电量" value={fmt(tk.e_net_curtailed_mwh)} unit="MWh" note="过电压限发减少的发电量，不含铜板平衡中的弃电" />
+                  <Tile label="控制未稳定" value={fmt(tk.ctrl_unsettled_steps, 0)} unit="步" bad={(tk.ctrl_unsettled_steps ?? 0) > 0} />
+                </>
+              )}
               {tk.delta_f_min !== null && <Tile label="孤岛频率偏差范围" value={`${fmt(tk.delta_f_min, 3)} ~ ${fmt(tk.delta_f_max, 3)}`} unit="Hz" />}
             </div>
             <div className="two">
@@ -236,6 +277,29 @@ export function TimeView() {
               ]} />
               <LineChart title="网损" unit="MW" stepMin={ts.step_min} zeroBased series={[{ name: '网损', color: C.blue, values: ts.series.losses }]} />
             </div>
+            {ts.control === 'closed' && (
+              <div className="two">
+                {tapKeys.length > 0 && (
+                  <LineChart title="分接头档位" unit="档" stepMin={ts.step_min} series={tapKeys.slice(0, 5).map((key, i) => (
+                    { name: name(key.slice(4)), color: Object.values(C)[i], values: ts.series[key] }
+                  ))} />
+                )}
+                <LineChart title="网络限发功率" unit="MW" stepMin={ts.step_min} zeroBased series={[{ name: '限发', color: C.blue, values: ts.series.net_curtail }]} />
+              </div>
+            )}
+            <h3>极值时刻 <span className="muted">存为运行方式后，可在"网架与计算"用"批量"做潮流和短路</span></h3>
+            <table>
+              <thead><tr><th>类别</th><th>时刻</th><th>数值</th><th><button onClick={() => s.saveScenarios(groups.map((g) => ({ name: g.name, overlay: g.state })))}>全部存为运行方式</button></th></tr></thead>
+              <tbody>
+                {groups.map((g) => (
+                  <tr key={g.step}>
+                    <td>{g.items.map((x) => x.label).join('、')}</td><td>{g.time}</td>
+                    <td className="num">{g.items.map((x) => `${fmt(x.value, x.unit === 'pu' ? 4 : 2)} ${x.unit}`).join('；')}</td>
+                    <td><button onClick={() => s.saveScenario(g.name, g.state)}>存为运行方式</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
             <div className="two tables">
               <table>
                 <thead><tr><th>母线</th><th>Un kV</th><th>最低 pu</th><th>最高 pu</th><th>平均 pu</th><th>偏低 h</th><th>偏高 h</th></tr></thead>
@@ -248,16 +312,21 @@ export function TimeView() {
                 </tbody>
               </table>
               <table>
-                <thead><tr><th>支路</th><th>最大负载率 %</th><th>平均负载率 %</th><th>过载 h</th><th>损耗电量 MWh</th></tr></thead>
+                <thead><tr><th>支路</th><th>最大负载率 %</th><th>平均负载率 %</th><th>过载 h</th><th>损耗电量 MWh</th><th>档位范围</th><th>调档次数</th></tr></thead>
                 <tbody>
                   {Object.entries(ts.branches).map(([id, r]) => (
                     <tr key={id}><td>{name(id)}</td><td className="num">{fmt(r.loading_max, 1)}</td><td className="num">{fmt(r.loading_mean, 1)}</td>
-                      <td className={`num ${r.hours_over ? 'bad' : ''}`}>{fmt(r.hours_over)}</td><td className="num">{fmt(r.e_loss_mwh, 3)}</td></tr>
+                      <td className={`num ${r.hours_over ? 'bad' : ''}`}>{fmt(r.hours_over)}</td><td className="num">{fmt(r.e_loss_mwh, 3)}</td>
+                      <td className="num">{r.tap_operations === null ? '' : `${r.tap_min} ~ ${r.tap_max}`}</td><td className="num">{r.tap_operations ?? ''}</td></tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <p className="note">开环回放：各元件功率取自上面的铜板平衡结果，分接头固定在当前档位，网络约束不反馈给调度。</p>
+            <p className="note">
+              {ts.control === 'closed'
+                ? '闭环：每个时步内无功-电压下垂、有载调压、过电压限发依次迭代到稳定，得到的是准稳态平衡点，不含调压延时和控制动态。网络限发的电量并网时由下网补足，储能计划不重算。'
+                : '开环回放：各元件功率取自上面的铜板平衡结果，分接头固定在当前档位，网络约束不反馈给调度。'}
+            </p>
           </>
         )}
         {issues.length > 0 && (

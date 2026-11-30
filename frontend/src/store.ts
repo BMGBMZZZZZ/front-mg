@@ -20,6 +20,7 @@ export function emptyModel(): Model {
     meta: {
       name: '未命名项目', standard: 'CN', f_hz: 50, sn_base_mva: 100, max_loading_percent: 100, notes: '',
       lv_tol_percent: 10, sc_tk_s: 1, ts_step_min: 15, ts_days: null,
+      ts_control: { mode: 'open', vv_dead_pu: 0.02, vv_full_pu: 0.06, max_iter: 40 },
       dispatch: { strategy: 'self_consumption', p_import_max_mw: null, p_export_max_mw: null, soc_min_percent: 10, soc_max_percent: 90, eff_charge: 0.95, eff_discharge: 0.95 },
       grounding: [
         { vn_min_kv: 0, vn_max_kv: 1, mode: 'solid' },
@@ -153,7 +154,8 @@ interface State {
   runTimeseries: () => Promise<void>
   addProfiles: (profiles: Profile[]) => void
   removeProfile: (id: string) => void
-  saveScenario: (name: string) => void
+  saveScenario: (name: string, overlay?: OpState) => void
+  saveScenarios: (items: { name: string; overlay: OpState }[]) => void
   applyScenario: (id: string) => void
   deleteScenario: (id: string) => void
   save: () => Promise<void>
@@ -373,7 +375,7 @@ export const useStore = create<State>((set, get) => {
               const k = j.result.kpis
               set({
                 ts: j.result, balance: j.result.balance, stale: false,
-                status: `时序潮流完成：${j.result.n_steps} 步，电压越限 ${k.hours_v_violation} h，过载 ${k.hours_overload} h，不收敛 ${k.failed_steps} 步`,
+                status: `时序潮流完成（${j.result.control === 'closed' ? '闭环' : '开环'}）：${j.result.n_steps} 步，电压越限 ${k.hours_v_violation} h，过载 ${k.hours_overload} h，不收敛 ${k.failed_steps} 步`,
               })
               return
             }
@@ -403,22 +405,29 @@ export const useStore = create<State>((set, get) => {
         { electrical: true })
     },
 
-    saveScenario: (name) => {
+    saveScenario: (name, overlay) => get().saveScenarios([{ name, overlay: overlay ?? {} }]),
+
+    // 以当前全部运行量为底，叠加 overlay 后存为运行方式；同名则更新
+    saveScenarios: (items) => {
       const { model } = get()
-      const state: OpState = {}
-      for (const def of KIND_LIST) {
-        for (const el of model[def.coll]) {
-          state[el.id] = Object.fromEntries(SCENARIO_FIELDS.filter((f) => f in el).map((f) => [f, el[f]]))
+      let scenarios = model.scenarios
+      for (const { name, overlay } of items) {
+        const state: OpState = {}
+        for (const def of KIND_LIST) {
+          for (const el of model[def.coll]) {
+            const over = Object.fromEntries(Object.entries(overlay[el.id] ?? {}).filter(([f]) => SCENARIO_FIELDS.includes(f) && f in el))
+            state[el.id] = { ...Object.fromEntries(SCENARIO_FIELDS.filter((f) => f in el).map((f) => [f, el[f]])), ...over }
+          }
         }
+        const existing = scenarios.find((s) => s.name === name)
+        let i = scenarios.length + 1
+        while (scenarios.some((s) => s.id === `S${i}`)) i += 1
+        scenarios = existing
+          ? scenarios.map((s) => (s === existing ? { ...s, state } : s))
+          : [...scenarios, { id: `S${i}`, name, state }]
       }
-      const existing = model.scenarios.find((s) => s.name === name)
-      let i = model.scenarios.length + 1
-      while (model.scenarios.some((s) => s.id === `S${i}`)) i += 1
-      const scenarios = existing
-        ? model.scenarios.map((s) => (s === existing ? { ...s, state } : s))
-        : [...model.scenarios, { id: `S${i}`, name, state }]
       commit({ ...model, scenarios })
-      set({ status: `已${existing ? '更新' : '保存'}运行方式"${name}"` })
+      set({ status: items.length === 1 ? `已保存运行方式"${items[0].name}"` : `已保存 ${items.length} 个运行方式，可到"网架与计算"点击"批量"` })
     },
 
     applyScenario: (id) => {
