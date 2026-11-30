@@ -1,0 +1,99 @@
+"""本机计算服务。启动：uvicorn mgsim.api:app --port 8000"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import __version__, storage
+from .engines import ENGINES, EngineUnavailable
+from .examples import EXAMPLES
+from .model import NetworkModel
+from .results import LoadflowResult
+from .validate import Issue, has_errors, validate_model
+
+app = FastAPI(title="front-mg 计算服务", version=__version__)
+
+
+class LoadflowRequest(BaseModel):
+    model: NetworkModel
+    engine: str = "pandapower"
+
+
+class LoadflowResponse(BaseModel):
+    ran: bool
+    validation: list[Issue]
+    result: LoadflowResult | None = None
+
+
+@app.get("/api/engines")
+def engines():
+    return [e.capabilities() for e in ENGINES.values()]
+
+
+@app.get("/api/schema")
+def schema():
+    return NetworkModel.model_json_schema()
+
+
+@app.get("/api/examples")
+def examples():
+    return list(EXAMPLES)
+
+
+@app.get("/api/examples/{name}", response_model=NetworkModel)
+def example(name: str):
+    if name not in EXAMPLES:
+        raise HTTPException(404, "示例不存在")
+    return EXAMPLES[name]()
+
+
+@app.post("/api/validate", response_model=list[Issue])
+def validate(model: NetworkModel):
+    return validate_model(model)
+
+
+@app.post("/api/loadflow", response_model=LoadflowResponse)
+def loadflow(req: LoadflowRequest):
+    engine = ENGINES.get(req.engine)
+    if engine is None:
+        raise HTTPException(400, f"未知引擎：{req.engine}")
+    issues = validate_model(req.model)
+    if has_errors(issues):
+        return LoadflowResponse(ran=False, validation=issues)
+    try:
+        result = engine.run_loadflow(req.model)
+    except EngineUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    return LoadflowResponse(ran=True, validation=issues, result=result)
+
+
+@app.get("/api/projects")
+def projects():
+    return storage.list_projects()
+
+
+@app.get("/api/projects/{name}", response_model=NetworkModel)
+def get_project(name: str):
+    try:
+        return storage.load_project(name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except FileNotFoundError:
+        raise HTTPException(404, "工程不存在")
+
+
+@app.put("/api/projects/{name}")
+def put_project(name: str, model: NetworkModel):
+    try:
+        storage.save_project(name, model)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"saved": name}
+
+
+_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _dist.exists():
+    app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")

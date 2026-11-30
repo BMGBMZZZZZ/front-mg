@@ -1,0 +1,309 @@
+// 全局状态：规范模型是唯一数据源；React Flow 的节点/连线由模型派生并与之同步。
+import { applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
+import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react'
+import { create } from 'zustand'
+import { api } from './api'
+import { KINDS, KIND_LIST, newElement } from './schema'
+import type { Capabilities, CollKey, El, Issue, Kind, LoadflowResult, Meta, Model } from './types'
+
+export const BUS_H = 8
+export const DEVICE = 44
+
+const LAYOUT_KEYS = new Set(['x', 'y', 'width', 'name', 'rot'])
+
+export function emptyModel(): Model {
+  return {
+    schema_version: '0.1',
+    meta: {
+      name: '未命名项目', standard: 'CN', f_hz: 50, sn_base_mva: 100, max_loading_percent: 100, notes: '',
+      voltage_limits: [
+        { vn_min_kv: 0, vn_max_kv: 20, lower_pct: -7, upper_pct: 7, basis: 'GB/T 12325-2008，20 kV 及以下三相' },
+        { vn_min_kv: 20, vn_max_kv: 1000, lower_pct: -5, upper_pct: 5, basis: '默认假设（GB/T 12325-2008 仅规定正负偏差绝对值之和 ≤ 10 %）' },
+      ],
+    },
+    buses: [], ext_grids: [], lines: [], trafos: [], loads: [], sgens: [], storages: [], syncgens: [], switches: [],
+  }
+}
+
+type Index = Record<string, { kind: Kind; el: El }>
+
+function buildIndex(model: Model): Index {
+  const index: Index = {}
+  for (const def of KIND_LIST) for (const el of model[def.coll]) index[el.id] = { kind: def.kind, el }
+  return index
+}
+
+function buildNodes(model: Model, prev: Node[] = []): Node[] {
+  const old = new Map(prev.map((nd) => [nd.id, nd]))
+  const nodes: Node[] = []
+  for (const def of KIND_LIST) {
+    for (const el of model[def.coll]) {
+      const base = old.get(el.id)
+      const isBus = def.kind === 'bus'
+      nodes.push({
+        ...(base ?? {}),
+        id: el.id,
+        type: isBus ? 'bus' : 'device',
+        position: { x: el.x, y: el.y },
+        data: { kind: def.kind },
+        ...(isBus ? { width: el.width as number, height: BUS_H, zIndex: 0 } : { zIndex: 1 }),
+      })
+    }
+  }
+  return nodes
+}
+
+function buildEdges(model: Model): Edge[] {
+  const busIds = new Set(model.buses.map((b) => b.id))
+  const edges: Edge[] = []
+  for (const def of KIND_LIST) {
+    for (const el of model[def.coll]) {
+      for (const t of def.terminals) {
+        const bus = el[t.field] as string | null
+        if (bus && busIds.has(bus)) {
+          edges.push({ id: `${el.id}:${t.field}`, source: el.id, sourceHandle: t.handle, target: bus, targetHandle: 'bar', type: 'bus' })
+        }
+      }
+    }
+  }
+  return edges
+}
+
+function patchModel(model: Model, patches: Map<string, Record<string, unknown>>, index: Index): Model {
+  const next = { ...model }
+  const touched = new Set<CollKey>()
+  for (const id of patches.keys()) if (index[id]) touched.add(KINDS[index[id].kind].coll)
+  for (const coll of touched) {
+    next[coll] = model[coll].map((el) => (patches.has(el.id) ? { ...el, ...patches.get(el.id) } : el))
+  }
+  return next
+}
+
+function removeFromModel(model: Model, ids: Set<string>): Model {
+  const next = { ...model }
+  for (const def of KIND_LIST) {
+    next[def.coll] = model[def.coll]
+      .filter((el) => !ids.has(el.id))
+      .map((el) => {
+        let out = el
+        for (const t of def.terminals) {
+          if (ids.has(el[t.field] as string)) out = { ...out, [t.field]: null }
+        }
+        return out
+      })
+  }
+  return next
+}
+
+interface State {
+  model: Model
+  index: Index
+  nodes: Node[]
+  edges: Edge[]
+  selectedId: string | null
+  engines: Capabilities[]
+  engine: string
+  validation: Issue[]
+  result: LoadflowResult | null
+  stale: boolean
+  busy: boolean
+  status: string
+  fitToken: number
+
+  init: () => Promise<void>
+  setModel: (model: Model, status?: string) => void
+  setMeta: (patch: Partial<Meta>) => void
+  patch: (id: string, patch: Record<string, unknown>) => void
+  add: (kind: Kind, x: number, y: number) => void
+  remove: (ids: string[]) => void
+  select: (id: string | null) => void
+  onNodesChange: (changes: NodeChange[]) => void
+  onEdgesChange: (changes: EdgeChange[]) => void
+  onConnect: (c: Connection) => void
+  setEngine: (name: string) => void
+  runValidate: () => Promise<void>
+  runLoadflow: () => Promise<void>
+  save: () => Promise<void>
+  open: (name: string) => Promise<void>
+  loadExample: () => Promise<void>
+}
+
+export const useStore = create<State>((set, get) => {
+  /** 以新模型替换状态。structural 为真时重建节点与连线；electrical 为真时标记结果过期。 */
+  const commit = (model: Model, opts: { structural?: boolean; electrical?: boolean; nodes?: Node[] } = {}) => {
+    const s = get()
+    set({
+      model,
+      index: buildIndex(model),
+      nodes: opts.structural ? buildNodes(model, opts.nodes ?? s.nodes) : opts.nodes ?? s.nodes,
+      edges: opts.structural ? buildEdges(model) : s.edges,
+      stale: s.stale || (!!opts.electrical && s.result !== null),
+    })
+  }
+
+  const guard = async (label: string, fn: () => Promise<void>) => {
+    set({ busy: true, status: `${label}…` })
+    try {
+      await fn()
+    } catch (e) {
+      set({ status: `${label}失败：${(e as Error).message}` })
+    } finally {
+      set({ busy: false })
+    }
+  }
+
+  return {
+    model: emptyModel(), index: {}, nodes: [], edges: [], selectedId: null,
+    engines: [], engine: 'pandapower', validation: [], result: null, stale: false,
+    busy: false, status: '就绪', fitToken: 0,
+
+    init: async () => {
+      try {
+        set({ engines: await api.engines() })
+      } catch (e) {
+        set({ status: `无法连接计算服务：${(e as Error).message}` })
+        return
+      }
+      const name = new URLSearchParams(location.search).get('project')
+      if (name) await get().open(name)
+      else await get().loadExample()
+    },
+
+    setModel: (model, status) =>
+      set((s) => ({
+        model, index: buildIndex(model), nodes: buildNodes(model), edges: buildEdges(model),
+        selectedId: null, validation: [], result: null, stale: false,
+        status: status ?? s.status, fitToken: s.fitToken + 1,
+      })),
+
+    setMeta: (patch) => commit({ ...get().model, meta: { ...get().model.meta, ...patch } }, { electrical: true }),
+
+    patch: (id, patch) => {
+      const { model, index } = get()
+      const entry = index[id]
+      if (!entry) return
+      const keys = Object.keys(patch)
+      const terminals = new Set(KINDS[entry.kind].terminals.map((t) => t.field))
+      commit(patchModel(model, new Map([[id, patch]]), index), {
+        structural: keys.some((k) => terminals.has(k) || k === 'x' || k === 'y' || k === 'width' || k === 'rot'),
+        electrical: keys.some((k) => !LAYOUT_KEYS.has(k)),
+      })
+    },
+
+    add: (kind, x, y) => {
+      const { model, index } = get()
+      const def = KINDS[kind]
+      let i = model[def.coll].length + 1
+      while (index[`${def.prefix}${i}`]) i += 1
+      const el = newElement(kind, `${def.prefix}${i}`, Math.round(x), Math.round(y))
+      commit({ ...model, [def.coll]: [...model[def.coll], el] }, { structural: true, electrical: true })
+      get().select(el.id)
+    },
+
+    remove: (ids) => {
+      commit(removeFromModel(get().model, new Set(ids)), { structural: true, electrical: true })
+      if (ids.includes(get().selectedId ?? '')) set({ selectedId: null })
+    },
+
+    select: (id) =>
+      set((s) => ({
+        selectedId: id,
+        nodes: s.nodes.map((nd) => (nd.selected === (nd.id === id) ? nd : { ...nd, selected: nd.id === id })),
+        edges: s.edges.map((e) => (e.selected ? { ...e, selected: false } : e)),
+      })),
+
+    onNodesChange: (changes) => {
+      const s = get()
+      const nodes = applyNodeChanges(changes, s.nodes)
+      const patches = new Map<string, Record<string, unknown>>()
+      const removed: string[] = []
+      for (const c of changes) {
+        if (c.type === 'position' && c.position) {
+          patches.set(c.id, { ...patches.get(c.id), x: Math.round(c.position.x), y: Math.round(c.position.y) })
+        } else if (c.type === 'dimensions' && c.dimensions && c.setAttributes && s.index[c.id]?.kind === 'bus') {
+          patches.set(c.id, { ...patches.get(c.id), width: Math.round(c.dimensions.width) })
+        } else if (c.type === 'remove') {
+          removed.push(c.id)
+        }
+      }
+      if (removed.length) {
+        set({ nodes })
+        get().remove(removed)
+      } else if (patches.size) {
+        commit(patchModel(s.model, patches, s.index), { nodes })
+      } else {
+        set({ nodes })
+      }
+      const sel = nodes.filter((nd) => nd.selected)
+      const selectedId = sel.length === 1 ? sel[0].id : null
+      if (selectedId !== get().selectedId && changes.some((c) => c.type === 'select')) set({ selectedId })
+    },
+
+    onEdgesChange: (changes) => {
+      const s = get()
+      const patches = new Map<string, Record<string, unknown>>()
+      for (const c of changes) {
+        if (c.type !== 'remove') continue
+        const cut = c.id.lastIndexOf(':')
+        const [id, field] = [c.id.slice(0, cut), c.id.slice(cut + 1)]
+        if (s.index[id]) patches.set(id, { ...patches.get(id), [field]: null })
+      }
+      if (patches.size) commit(patchModel(s.model, patches, s.index), { structural: true, electrical: true })
+      else set({ edges: applyEdgeChanges(changes, s.edges) })
+    },
+
+    onConnect: (c) => {
+      const s = get()
+      // 允许从任一端起拖：找出哪一端是母线
+      const [dev, bus, handle] =
+        s.index[c.target]?.kind === 'bus' ? [c.source, c.target, c.sourceHandle] : [c.target, c.source, c.targetHandle]
+      const entry = s.index[dev]
+      if (!entry || entry.kind === 'bus' || s.index[bus]?.kind !== 'bus') return
+      const t = KINDS[entry.kind].terminals.find((x) => x.handle === handle)
+      if (t) get().patch(dev, { [t.field]: bus })
+    },
+
+    setEngine: (engine) => set({ engine }),
+
+    runValidate: () =>
+      guard('校验', async () => {
+        const validation = await api.validate(get().model)
+        const errors = validation.filter((i) => i.severity === 'error').length
+        set({ validation, status: errors ? `校验发现 ${errors} 个错误` : '校验通过' })
+      }),
+
+    runLoadflow: () =>
+      guard('潮流计算', async () => {
+        const { model, engine } = get()
+        const r = await api.loadflow(model, engine)
+        if (!r.ran || !r.result) {
+          set({ validation: r.validation, result: null, stale: false, status: '模型存在错误，未计算' })
+          return
+        }
+        set({
+          validation: r.validation, result: r.result, stale: false,
+          status: r.result.converged
+            ? `潮流收敛（${r.result.engine} ${r.result.engine_version}）`
+            : '潮流未全部收敛，见提示信息',
+        })
+      }),
+
+    save: () =>
+      guard('保存', async () => {
+        const { model } = get()
+        await api.saveProject(model.meta.name, model)
+        set({ status: `已保存工程"${model.meta.name}"` })
+      }),
+
+    open: (name) =>
+      guard('打开', async () => {
+        get().setModel(await api.loadProject(name), `已打开工程"${name}"`)
+      }),
+
+    loadExample: () =>
+      guard('载入示例', async () => {
+        get().setModel(await api.example('demo_110kv'), '已载入示例')
+      }),
+  }
+})
+
