@@ -102,3 +102,56 @@ table.mini input { width: 56px; padding: 2px 4px; border: 1px solid var(--line);
 .tag.规程 { background: #dbeafe; color: #1e40af; }
 .results td.wrap { white-space: normal; min-width: 220px; }
 .sev-0 { color: var(--ok); } .sev-1 { color: #b45309; } .sev-2, .sev-3 { color: var(--bad); font-weight: 600; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button.on { background: #e8f0fe; border-color: var(--accent); color: var(--accent); font-weight: 600; position: relative; }
+.timeview { flex: 1; display: flex; min-width: 0; }
+.tv-side { width: 320px; padding: 10px 12px; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; }
+.tv-side h3 { margin: 14px 0 8px; font-size: 13px; }
+.tv-side h3:first-child { margin-top: 2px; }
+.btns { display: flex; gap: 6px; margin-bottom: 8px; }
+.btns.run { margin-top: 14px; }
+.btns.run button { flex: 1; }
+.import { margin: 6px 0 10px; padding: 8px; border: 1px solid var(--accent); border-radius: 4px; background: #f5f8ff; font-size: 12px; }
+.import .row { margin-top: 6px; }
+.profiles { list-style: none; margin: 0; padding: 0; }
+.profiles li { padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.profiles li > div { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.profiles svg { display: block; margin: 2px 0; }
+button.x { border: 0; padding: 0 6px; color: var(--muted); font-size: 15px; line-height: 1; }
+.progress { position: relative; height: 16px; margin-top: 8px; border-radius: 3px; background: #eef1f5; overflow: hidden; }
+.progress div { height: 100%; background: var(--accent); transition: width .3s; }
+.progress span { position: absolute; inset: 0; text-align: center; font-size: 11px; line-height: 16px; color: #1f2933; }
+.tv-main { flex: 1; min-width: 0; overflow: auto; padding: 12px 16px 24px; background: #f9f9f9; }
+.tv-main h3 { margin: 18px 0 10px; font-size: 14px; }
+.tv-main h3:first-of-type { margin-top: 2px; }
+.tv-main h3 .muted { font-weight: 400; font-size: 12px; margin-left: 8px; }
+.tv-main .stale-flag { margin: 0 0 8px; }
+.stale-soft .tiles, .stale-soft .chart, .stale-soft table { opacity: .5; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.tile { padding: 8px 10px; background: #fff; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+.tile .big { margin-top: 2px; font-size: 18px; font-weight: 600; color: #191919; font-variant-numeric: tabular-nums; }
+.tile .big.bad { color: var(--bad); }
+.tile small { font-size: 11px; font-weight: 400; color: #666; }
+.chart { margin: 0 0 10px; padding: 10px 10px 4px; background: #fff; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.chart figcaption { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; font-size: 12.5px; color: #191919; }
+.chart .legend { margin-left: auto; display: flex; gap: 12px; flex-wrap: wrap; color: #666; font-size: 12px; }
+.chart .legend i, .tip i { display: inline-block; width: 12px; height: 2px; margin-right: 5px; vertical-align: middle; border-radius: 1px; }
+.chart .plot { position: relative; }
+.chart svg { display: block; touch-action: none; }
+.chart .tick { font-size: 11px; fill: #666; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; top: 6px; z-index: 5; padding: 6px 8px; background: #fff; border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.12); font-size: 12px; white-space: nowrap; pointer-events: none; }
+.tip b { color: #191919; font-variant-numeric: tabular-nums; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.two > * { min-width: 0; }
+.tv-main table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); margin-bottom: 10px; align-self: start; }
+.tv-main th { text-align: left; padding: 4px 10px; background: var(--bg); font-weight: 600; white-space: nowrap; }
+.tv-main td { padding: 3px 10px; border-top: 1px solid #eef1f5; }
+.tv-main td.num { font-variant-numeric: tabular-nums; }
+@media (max-width: 1200px) { .two { grid-template-columns: 1fr; } }
+header { flex-wrap: wrap; row-gap: 6px; }
+header button, header label { white-space: nowrap; }
+.brand { white-space: nowrap; }
+.project { max-width: 200px; }

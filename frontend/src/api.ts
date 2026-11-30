@@ -1,3 +1,4 @@
+import type { BalanceResult, Profile, TsResult } from './types'
 import type { BatchResult, Capabilities, Issue, LoadflowResult, Model, N1Row, ScResult, TypicalValue, Zone } from './types'
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -32,6 +33,10 @@ export const api = {
     call<{ rows: N1Row[] }>('/n1', { method: 'POST', body: JSON.stringify({ model, engine }) }),
   batch: (model: Model, engine: string) =>
     call<BatchResult>('/batch', { method: 'POST', body: JSON.stringify({ model, engine }) }),
+  balance: (model: Model) => call<BalanceResult>('/balance', { method: 'POST', body: JSON.stringify(model) }),
+  timeseries: (model: Model) => call<{ job: string }>('/timeseries', { method: 'POST', body: JSON.stringify(model) }),
+  job: (id: string) => call<{ status: 'running' | 'done' | 'failed'; progress: number; result: TsResult | null; error: string | null }>(`/jobs/${id}`),
+  typicalProfiles: (step: number) => call<Profile[]>(`/typical-profiles?step_min=${step}`),
   typical: () => call<TypicalValue[]>('/typical-values'),
   projects: () => call<string[]>('/projects'),
   loadProject: (name: string) => call<Model>(`/projects/${encodeURIComponent(name)}`),

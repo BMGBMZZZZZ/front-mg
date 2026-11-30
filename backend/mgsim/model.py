@@ -14,7 +14,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "0.2"
+SCHEMA_VERSION = "0.3"
 
 Neutral = Literal["solid", "isolated", "resistance", "resonant"]
 
@@ -62,6 +62,19 @@ def default_grounding() -> list[GroundingRule]:
     ]
 
 
+class DispatchSettings(Base):
+    """电力电量平衡（铜板模型）的调度策略参数。"""
+
+    strategy: Literal["self_consumption", "idle"] = Field(
+        "self_consumption", description="self_consumption 自发自用优先（余电充储、缺电放储）；idle 储能不动作")
+    p_import_max_mw: Optional[float] = Field(None, ge=0, description="下网功率上限，空为不限")
+    p_export_max_mw: Optional[float] = Field(None, ge=0, description="上网功率上限，空为不限，0 为防逆流")
+    soc_min_percent: float = Field(10.0, ge=0, le=100)
+    soc_max_percent: float = Field(90.0, ge=0, le=100)
+    eff_charge: float = Field(0.95, gt=0, le=1)
+    eff_discharge: float = Field(0.95, gt=0, le=1)
+
+
 class ProjectMeta(Base):
     name: str = "未命名项目"
     standard: Literal["CN", "IEC"] = "CN"
@@ -73,6 +86,9 @@ class ProjectMeta(Base):
     lv_tol_percent: Literal[6, 10] = Field(
         10, description="低压系统电压容差，决定 IEC 60909 电压系数 cmax：6 % -> 1.05，10 % -> 1.10")
     sc_tk_s: float = Field(1.0, gt=0, description="短路持续时间，用于热等效电流 Ith")
+    dispatch: DispatchSettings = Field(default_factory=DispatchSettings)
+    ts_step_min: Literal[15, 60] = Field(15, description="时序计算步长")
+    ts_days: Optional[int] = Field(None, ge=1, le=366, description="仿真天数；空则取最长曲线的长度")
     notes: str = ""
 
 
@@ -151,6 +167,7 @@ class Load(Element):
     bus: Optional[str] = None
     p_mw: float = 0.0
     q_mvar: float = 0.0
+    profile: Optional[str] = Field(None, description="时序曲线；各时刻功率 = 设定值 × 曲线值（功率因数不变）")
 
 
 class StaticGen(Element):
@@ -162,6 +179,7 @@ class StaticGen(Element):
     q_mvar: float = 0.0
     sn_mva: float = Field(1.0, gt=0)
     k_fault: Optional[float] = Field(None, description="故障电流倍数（厂家数据），短路计算用")
+    profile: Optional[str] = Field(None, description="时序曲线；各时刻可发功率 = 设定值 × 曲线值")
 
 
 class Storage(Element):
@@ -220,6 +238,17 @@ class Scenario(Base):
     state: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class Profile(Base):
+    """时序曲线，标幺值（相对所挂元件的功率设定值）。长度不足仿真时长时循环使用。"""
+
+    id: str
+    name: str = ""
+    kind: Literal["load", "pv", "wind", "other"] = "load"
+    step_min: Literal[15, 60] = 15
+    values: list[float] = Field(default_factory=list)
+    note: str = ""
+
+
 class NetworkModel(Base):
     schema_version: str = SCHEMA_VERSION
     meta: ProjectMeta = Field(default_factory=ProjectMeta)
@@ -234,6 +263,7 @@ class NetworkModel(Base):
     switches: list[Switch] = Field(default_factory=list)
     grounding_devices: list[GroundingDevice] = Field(default_factory=list)
     scenarios: list[Scenario] = Field(default_factory=list)
+    profiles: list[Profile] = Field(default_factory=list)
 
     def all_elements(self) -> list[Element]:
         out: list[Element] = []

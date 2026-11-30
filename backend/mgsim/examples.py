@@ -1,7 +1,8 @@
 """内置示例模型。"""
 from __future__ import annotations
 
-from .model import (Bus, ExternalGrid, Line, Load, NetworkModel, ProjectMeta, Scenario,
+from .balance import typical_profiles
+from .model import (Bus, ExternalGrid, Line, Load, NetworkModel, Profile, ProjectMeta, Scenario,
                     StaticGen, Storage, Switch, Transformer2W)
 
 
@@ -53,6 +54,10 @@ def demo_110kv() -> NetworkModel:
         storages=[Storage(id="ESS1", name="构网型储能", bus="B10_2", control="gfm", p_mw=0,
                           sn_mva=15, e_mwh=30, droop_percent=1.0, vm_pu=1.04, k_fault=1.5, x=830, y=570)],
     )
+    m.profiles = [Profile(**p) for p in typical_profiles(15)]
+    for ld, prof in (("LD1", "TP_LOAD_2SHIFT"), ("LD2", "TP_LOAD_2SHIFT"), ("LD3", "TP_LOAD_CONT")):
+        next(x for x in m.loads if x.id == ld).profile = prof
+    m.sgens[0].profile = "TP_PV_CLEAR"
     base = m.snapshot()
 
     def scen(sid, name, **changes):

@@ -4,3 +4,4 @@ uvicorn[standard]>=0.29
 pydantic>=2.6
 pytest>=8
 httpx>=0.27
+numba>=0.60

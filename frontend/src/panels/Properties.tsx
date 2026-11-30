@@ -91,6 +91,7 @@ function ProjectForm() {
 export function Properties() {
   const entry = useStore((s) => (s.selectedId ? s.index[s.selectedId] : undefined))
   const buses = useStore((s) => s.model.buses)
+  const profiles = useStore((s) => s.model.profiles)
   const patch = useStore((s) => s.patch)
   const remove = useStore((s) => s.remove)
   if (!entry) return <aside className="props"><ProjectForm /></aside>
@@ -112,6 +113,13 @@ export function Properties() {
         return (
           <select value={v as string} onChange={(e) => set(f.key, e.target.value)}>
             {f.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        )
+      case 'profile':
+        return (
+          <select value={(v as string) ?? ''} onChange={(e) => set(f.key, e.target.value || null)}>
+            <option value="">（恒定）</option>
+            {profiles.map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
           </select>
         )
       default:

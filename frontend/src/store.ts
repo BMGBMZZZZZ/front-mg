@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { api } from './api'
 import { KINDS, KIND_LIST, SCENARIO_FIELDS, newElement } from './schema'
 import type {
-  BatchResult, Capabilities, CollKey, El, Issue, Kind, LoadflowResult, Meta, Model, N1Row, OpState, ScResult,
+  BalanceResult, BatchResult, Capabilities, Profile, TsResult, CollKey, El, Issue, Kind, LoadflowResult, Meta, Model, N1Row, OpState, ScResult,
   TypicalValue, Zone,
 } from './types'
 
@@ -19,7 +19,8 @@ export function emptyModel(): Model {
     schema_version: '0.2',
     meta: {
       name: '未命名项目', standard: 'CN', f_hz: 50, sn_base_mva: 100, max_loading_percent: 100, notes: '',
-      lv_tol_percent: 10, sc_tk_s: 1,
+      lv_tol_percent: 10, sc_tk_s: 1, ts_step_min: 15, ts_days: null,
+      dispatch: { strategy: 'self_consumption', p_import_max_mw: null, p_export_max_mw: null, soc_min_percent: 10, soc_max_percent: 90, eff_charge: 0.95, eff_discharge: 0.95 },
       grounding: [
         { vn_min_kv: 0, vn_max_kv: 1, mode: 'solid' },
         { vn_min_kv: 1, vn_max_kv: 100, mode: 'isolated' },
@@ -31,7 +32,7 @@ export function emptyModel(): Model {
       ],
     },
     buses: [], ext_grids: [], lines: [], trafos: [], loads: [], sgens: [], storages: [], syncgens: [], switches: [],
-    grounding_devices: [], scenarios: [],
+    grounding_devices: [], scenarios: [], profiles: [],
   }
 }
 
@@ -120,6 +121,10 @@ interface State {
   n1: N1Row[] | null
   batch: BatchResult | null
   typical: TypicalValue[]
+  balance: BalanceResult | null
+  ts: TsResult | null
+  tsProgress: number | null
+  view: 'grid' | 'time'
   tab: string
   stale: boolean
   busy: boolean
@@ -143,6 +148,11 @@ interface State {
   runN1: () => Promise<void>
   runBatch: () => Promise<void>
   setTab: (tab: string) => void
+  setView: (view: 'grid' | 'time') => void
+  runBalance: () => Promise<void>
+  runTimeseries: () => Promise<void>
+  addProfiles: (profiles: Profile[]) => void
+  removeProfile: (id: string) => void
   saveScenario: (name: string) => void
   applyScenario: (id: string) => void
   deleteScenario: (id: string) => void
@@ -160,7 +170,7 @@ export const useStore = create<State>((set, get) => {
       index: buildIndex(model),
       nodes: opts.structural ? buildNodes(model, opts.nodes ?? s.nodes) : opts.nodes ?? s.nodes,
       edges: opts.structural ? buildEdges(model) : s.edges,
-      stale: s.stale || (!!opts.electrical && !!(s.result || s.sc || s.n1 || s.batch)),
+      stale: s.stale || (!!opts.electrical && !!(s.result || s.sc || s.n1 || s.batch || s.balance || s.ts)),
     })
   }
 
@@ -179,6 +189,7 @@ export const useStore = create<State>((set, get) => {
     model: emptyModel(), index: {}, nodes: [], edges: [], selectedId: null,
     engines: [], engine: 'pandapower', validation: [], result: null, stale: false,
     sc: null, zones: [], n1: null, batch: null, typical: [], tab: 'msg',
+    balance: null, ts: null, tsProgress: null, view: 'grid',
     busy: false, status: '就绪', fitToken: 0,
 
     init: async () => {
@@ -197,6 +208,7 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({
         model, index: buildIndex(model), nodes: buildNodes(model), edges: buildEdges(model),
         selectedId: null, validation: [], result: null, stale: false, sc: null, zones: [], n1: null, batch: null,
+        balance: null, ts: null, tsProgress: null,
         status: status ?? s.status, fitToken: s.fitToken + 1,
       })),
 
@@ -339,6 +351,57 @@ export const useStore = create<State>((set, get) => {
       }),
 
     setTab: (tab) => set({ tab }),
+    setView: (view) => set({ view }),
+
+    runBalance: () =>
+      guard('电力电量平衡', async () => {
+        const balance = await api.balance(get().model)
+        set({ balance, ts: null, stale: false, status: `平衡计算完成：${balance.n_steps} 步，${balance.islanded ? '孤岛' : '并网'}方式` })
+      }),
+
+    runTimeseries: () =>
+      guard('时序潮流', async () => {
+        const { job } = await api.timeseries(get().model)
+        set({ tsProgress: 0 })
+        try {
+          for (;;) {
+            await new Promise((r) => setTimeout(r, 400))
+            const j = await api.job(job)
+            set({ tsProgress: j.progress })
+            if (j.status === 'failed') throw new Error(j.error ?? '任务失败')
+            if (j.status === 'done' && j.result) {
+              const k = j.result.kpis
+              set({
+                ts: j.result, balance: j.result.balance, stale: false,
+                status: `时序潮流完成：${j.result.n_steps} 步，电压越限 ${k.hours_v_violation} h，过载 ${k.hours_overload} h，不收敛 ${k.failed_steps} 步`,
+              })
+              return
+            }
+          }
+        } finally {
+          set({ tsProgress: null })
+        }
+      }),
+
+    addProfiles: (profiles) => {
+      const { model } = get()
+      const taken = new Set(model.profiles.map((p) => p.id))
+      const fresh = profiles.map((p) => {
+        let id = p.id
+        for (let i = 2; taken.has(id); i += 1) id = `${p.id}_${i}`
+        taken.add(id)
+        return { ...p, id }
+      })
+      commit({ ...model, profiles: [...model.profiles, ...fresh] })
+      set({ status: `已添加 ${fresh.length} 条曲线` })
+    },
+
+    removeProfile: (id) => {
+      const { model } = get()
+      const strip = (els: El[]) => els.map((e) => (e.profile === id ? { ...e, profile: null } : e))
+      commit({ ...model, profiles: model.profiles.filter((p) => p.id !== id), loads: strip(model.loads), sgens: strip(model.sgens) },
+        { electrical: true })
+    },
 
     saveScenario: (name) => {
       const { model } = get()

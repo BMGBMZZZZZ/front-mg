@@ -108,6 +108,21 @@ def validate_model(model: NetworkModel) -> list[Issue]:
     if not has_errors(issues):
         from .grounding import analyse_grounding  # 避免循环导入
         issues.extend(analyse_grounding(model)[1])
+    prof = {p.id: p for p in model.profiles}
+    if len(prof) != len(model.profiles):
+        add("error", "DUP_PROFILE", None, "时序曲线标识重复")
+    for p in model.profiles:
+        per_day = 24 * 60 // p.step_min
+        if not p.values:
+            add("error", "PROFILE_EMPTY", None, f"时序曲线 {p.name or p.id} 没有数据")
+        elif len(p.values) % per_day:
+            add("warning", "PROFILE_LEN", None,
+                f"时序曲线 {p.name or p.id} 长度 {len(p.values)} 不是整日（每日 {per_day} 点），循环使用时会错位")
+        if any(v < 0 for v in p.values):
+            add("warning", "PROFILE_NEG", None, f"时序曲线 {p.name or p.id} 含负值")
+    for el in list(model.loads) + list(model.sgens):
+        if el.profile and el.profile not in prof:
+            add("error", "BAD_PROFILE", el.id, f"{el.name or el.id}：引用了不存在的时序曲线 {el.profile}")
     scen_ids = [s.id for s in model.scenarios]
     for i in {x for x in scen_ids if scen_ids.count(x) > 1}:
         add("error", "DUP_SCENARIO", None, f"运行方式标识重复：{i}")

@@ -3,6 +3,7 @@ import { api } from './api'
 import { Palette } from './panels/Palette'
 import { Properties } from './panels/Properties'
 import { Results } from './panels/Results'
+import { TimeView } from './panels/TimeView'
 import { Canvas } from './sld/Canvas'
 import { emptyModel, useStore } from './store'
 
@@ -39,6 +40,11 @@ export default function App() {
         <button onClick={() => void s.save()} disabled={s.busy}>保存</button>
         <button onClick={() => void s.loadExample()} disabled={s.busy}>示例</button>
         <span className="sep" />
+        <span className="seg">
+          <button className={s.view === 'grid' ? 'on' : ''} onClick={() => s.setView('grid')}>网架与计算</button>
+          <button className={s.view === 'time' ? 'on' : ''} onClick={() => s.setView('time')}>平衡与时序</button>
+        </span>
+        <span className="sep" />
         <label className="engine">
           运行方式
           <select value="" onChange={(e) => e.target.value && s.applyScenario(e.target.value)}>
@@ -70,14 +76,16 @@ export default function App() {
         <button onClick={() => void s.runN1()} disabled={s.busy || !current?.available}>N-1</button>
         <button onClick={() => void s.runBatch()} disabled={s.busy || !current?.available} title="对全部运行方式计算潮流和短路，并给出短路电流包络">批量</button>
       </header>
-      <main>
-        <Palette />
-        <div className="center">
-          <div className="canvas"><Canvas /></div>
-          <Results />
-        </div>
-        <Properties />
-      </main>
+      {s.view === 'time' ? <main><TimeView /></main> : (
+        <main>
+          <Palette />
+          <div className="center">
+            <div className="canvas"><Canvas /></div>
+            <Results />
+          </div>
+          <Properties />
+        </main>
+      )}
       <footer>
         <span>{s.status}</span>
         <span className="spacer" />

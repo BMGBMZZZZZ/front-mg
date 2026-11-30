@@ -30,6 +30,9 @@ export interface Meta {
   grounding: { vn_min_kv: number; vn_max_kv: number; mode: string }[]
   lv_tol_percent: 6 | 10
   sc_tk_s: number
+  dispatch: Dispatch
+  ts_step_min: 15 | 60
+  ts_days: number | null
   notes: string
 }
 
@@ -39,7 +42,17 @@ export type CollKey =
 
 export type OpState = Record<string, Record<string, unknown>>
 export interface Scenario { id: string; name: string; state: OpState }
-export type Model = { schema_version: string; meta: Meta; scenarios: Scenario[] } & Record<CollKey, El[]>
+export interface Profile { id: string; name: string; kind: 'load' | 'pv' | 'wind' | 'other'; step_min: 15 | 60; values: number[]; note: string }
+export interface Dispatch {
+  strategy: 'self_consumption' | 'idle'
+  p_import_max_mw: number | null
+  p_export_max_mw: number | null
+  soc_min_percent: number
+  soc_max_percent: number
+  eff_charge: number
+  eff_discharge: number
+}
+export type Model = { schema_version: string; meta: Meta; scenarios: Scenario[]; profiles: Profile[] } & Record<CollKey, El[]>
 
 export interface Issue {
   severity: 'error' | 'warning' | 'info'
@@ -147,4 +160,17 @@ export interface BatchResult { scenarios: ScenarioSummary[]; envelope: EnvelopeR
 export interface TypicalValue {
   key: string; group: string; name: string; value: number | null; min: number | null; max: number | null
   unit: string; applies: string; basis: string; grade: string; verified: boolean; note: string
+}
+
+type Kpis = Record<string, number | null>
+export interface BalanceResult {
+  step_min: number; n_steps: number; islanded: boolean
+  series: Record<string, number[]>; kpis: Kpis; adequacy: Kpis; issues: Issue[]
+}
+export interface TsResult {
+  engine: string; step_min: number; n_steps: number
+  series: Record<string, (number | null)[]>
+  buses: Record<string, { vn_kv: number; vm_min: number | null; vm_max: number | null; vm_mean: number | null; hours_low: number; hours_high: number }>
+  branches: Record<string, { kind: string; loading_max: number | null; loading_mean: number | null; hours_over: number; e_loss_mwh: number }>
+  kpis: Kpis; balance: BalanceResult; issues: Issue[]
 }

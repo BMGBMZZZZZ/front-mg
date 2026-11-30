@@ -7,7 +7,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, storage, typical_values
+from . import __version__, jobs, storage, typical_values
+from .balance import BalanceResult, run_balance, typical_profiles
+from .timeseries import run_timeseries
 from .analysis import BatchResult, N1Result, run_batch, run_n1
 from .grounding import Zone, analyse_grounding
 from .engines import ENGINES, EngineUnavailable
@@ -116,6 +118,35 @@ def batch(req: LoadflowRequest):
         return run_batch(req.model, _engine(req.engine))
     except EngineUnavailable as exc:
         raise HTTPException(503, str(exc))
+
+
+@app.get("/api/typical-profiles")
+def get_typical_profiles(step_min: int = 15):
+    if step_min not in (15, 60):
+        raise HTTPException(400, "步长只支持 15 或 60 分钟")
+    return typical_profiles(step_min)
+
+
+@app.post("/api/balance", response_model=BalanceResult)
+def balance(model: NetworkModel):
+    if has_errors(validate_model(model)):
+        raise HTTPException(422, "模型存在错误，请先通过校验")
+    return run_balance(model).result
+
+
+@app.post("/api/timeseries")
+def timeseries(model: NetworkModel):
+    if has_errors(validate_model(model)):
+        raise HTTPException(422, "模型存在错误，请先通过校验")
+    return {"job": jobs.submit(lambda progress: run_timeseries(model, progress))}
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str):
+    j = jobs.get(jid)
+    if j is None:
+        raise HTTPException(404, "任务不存在")
+    return j
 
 
 @app.get("/api/typical-values")

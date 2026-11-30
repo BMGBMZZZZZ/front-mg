@@ -5,7 +5,7 @@ export interface Field {
   key: string
   label: string
   unit?: string
-  type: 'number' | 'int' | 'text' | 'bool' | 'select' | 'bus'
+  type: 'number' | 'int' | 'text' | 'bool' | 'select' | 'bus' | 'profile'
   options?: { value: string; label: string }[]
   nullable?: boolean
   hint?: string
@@ -94,8 +94,9 @@ export const KINDS: Record<Kind, KindDef> = {
   load: {
     kind: 'load', coll: 'loads', label: '负荷', prefix: 'LD',
     terminals: [{ field: 'bus', handle: 't', label: '接入母线' }],
-    fields: [n('p_mw', '有功', 'MW'), n('q_mvar', '无功', 'Mvar')],
-    defaults: { bus: null, p_mw: 1, q_mvar: 0.3 },
+    fields: [n('p_mw', '有功', 'MW'), n('q_mvar', '无功', 'Mvar'),
+      { key: 'profile', label: '时序曲线', type: 'profile', hint: '各时刻功率 = 设定值 × 曲线值，功率因数不变' }],
+    defaults: { bus: null, p_mw: 1, q_mvar: 0.3, profile: null },
   },
   sgen: {
     kind: 'sgen', coll: 'sgens', label: '跟网型电源', prefix: 'PV',
@@ -104,8 +105,9 @@ export const KINDS: Record<Kind, KindDef> = {
       { key: 'kind', label: '类型', type: 'select', options: [{ value: 'pv', label: '光伏' }, { value: 'wind', label: '风电' }, { value: 'other', label: '其他' }] },
       n('p_mw', '有功出力', 'MW'), n('q_mvar', '无功出力', 'Mvar'), n('sn_mva', '额定容量', 'MVA'),
       n('k_fault', '故障电流倍数', '', { nullable: true, hint: '厂家数据，短路计算用' }),
+      { key: 'profile', label: '时序曲线', type: 'profile', hint: '各时刻可发功率 = 有功出力设定值 × 曲线值' },
     ],
-    defaults: { bus: null, kind: 'pv', p_mw: 1, q_mvar: 0, sn_mva: 1.2, k_fault: null },
+    defaults: { bus: null, kind: 'pv', p_mw: 1, q_mvar: 0, sn_mva: 1.2, k_fault: null, profile: null },
   },
   storage: {
     kind: 'storage', coll: 'storages', label: '储能', prefix: 'ESS',
