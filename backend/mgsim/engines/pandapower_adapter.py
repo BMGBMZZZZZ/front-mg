@@ -140,6 +140,21 @@ class PandapowerAdapter(EngineAdapter):
         for g in model.syncgens:
             if g.in_service and g.bus in bs:
                 add_forming(g)
+        for c in model.compensators:
+            if not (c.in_service and c.bus in bs):
+                continue
+            if c.kind == "svg":
+                # SVG：定电压、无功受额定容量限制的 PV 节点，有功为零，不参与频率调节
+                idx[c.id] = ("gen", pp.create_gen(
+                    net, bus_idx[c.bus], p_mw=0.0, vm_pu=c.vm_pu, sn_mva=c.q_mvar, name=c.id,
+                    slack=False, slack_weight=0.0, min_q_mvar=-c.q_mvar, max_q_mvar=c.q_mvar))
+            else:
+                # pandapower 的并联元件 q 为吸收：电容器取负
+                q = -c.q_mvar if c.kind == "capacitor" else c.q_mvar
+                vn_bus = next(b.vn_kv for b in model.buses if b.id == c.bus)
+                idx[c.id] = ("shunt", pp.create_shunt(net, bus_idx[c.bus], q_mvar=q, p_mw=0.0, vn_kv=vn_bus,
+                                                      step=min(c.steps_on, c.steps_max), max_step=c.steps_max,
+                                                      name=c.id))
         return net, idx
 
     # -------------------------------------------------------------------- run
@@ -153,7 +168,8 @@ class PandapowerAdapter(EngineAdapter):
         for tr in model.trafos:
             res.branches[tr.id] = BranchResult(kind="trafo", energized=False)
         kinds = (("ext_grid", model.ext_grids), ("load", model.loads), ("sgen", model.sgens),
-                 ("storage", model.storages), ("syncgen", model.syncgens))
+                 ("storage", model.storages), ("syncgen", model.syncgens),
+                 ("comp", model.compensators))
         elements = {}
         for kind, coll in kinds:
             for el in coll:
@@ -197,6 +213,8 @@ class PandapowerAdapter(EngineAdapter):
         sn_share = net.gen.sn_mva / net.gen.sn_mva.sum()
         net["res_gen"] = net.gen[[]].assign(p_mw=net.gen.p_mw + dp * w, q_mvar=q_net * sn_share)
         vm = float(net.gen.vm_pu.iloc[0])
+        if len(net.shunt):  # 单节点孤岛不计并联补偿的无功平衡，只给出其额定出力
+            net["res_shunt"] = net.shunt[[]].assign(p_mw=0.0, q_mvar=net.shunt.q_mvar * net.shunt.step * vm ** 2)
         net["res_bus"] = net.bus[[]].assign(vm_pu=vm, va_degree=0.0)
         for t in ("load", "sgen", "storage"):
             net[f"res_{t}"] = net[t][["p_mw", "q_mvar"]].copy()
@@ -238,7 +256,7 @@ class PandapowerAdapter(EngineAdapter):
                     p_to_mw=_num(r.p_lv_mw), q_to_mvar=_num(r.q_lv_mvar), pl_mw=_num(r.pl_mw))
             else:
                 r = getattr(net, f"res_{table}").loc[i]
-                sign = -1.0 if table == "storage" else 1.0
+                sign = -1.0 if table in ("storage", "shunt") else 1.0
                 inj = res.injections[eid]
                 inj.energized = True
                 inj.p_mw, inj.q_mvar = sign * float(r.p_mw), sign * float(r.q_mvar)

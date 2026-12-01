@@ -23,7 +23,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 import pandapower as pp
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from .balance import BalanceResult, Dispatch, run_balance
 from .engines.pandapower_adapter import PandapowerAdapter
@@ -75,6 +75,9 @@ class TimeseriesResult(BaseModel):
     extremes: list[Extreme] = Field(default_factory=list)
     balance: BalanceResult
     issues: list[Issue] = Field(default_factory=list)
+    has_detail: bool = False
+    # 逐母线电压、逐支路负载率的全时段序列（float32），不随结果 JSON 返回，按元件单独读取
+    _detail: dict[str, np.ndarray] = PrivateAttr(default_factory=dict)
 
 
 def _q_target(v: float, dead: float, full: float) -> float:
@@ -106,6 +109,9 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
     sgens = {e.id: e for e in model.sgens}
     stores = {e.id: e for e in model.storages}
     trafos = {e.id: e for e in model.trafos}
+    comps = {e.id: e for e in model.compensators}
+    keep = meta.ts_store_series
+    res.has_detail = keep
 
     nan = np.full(n, np.nan)
     vm_min, vm_max, load_max = nan.copy(), nan.copy(), nan.copy()
@@ -116,6 +122,7 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
     v_viol, overload = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
     e_form_actual = 0.0
     tap_series: dict[str, np.ndarray] = {}
+    cap_ops_total = 0
     # 逐步记录的运行量，用于极值时刻回灌：{元件 id: {字段: 数组}}
     rec: dict[str, dict[str, np.ndarray]] = {}
 
@@ -148,7 +155,7 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
             rec[e] = {"p_mw": -st_p[j]}
         gn = by("gen")
         gn_rows = [i for _, i in gn]
-        gn_p = np.array([disp.storage_p[e] if e in stores else np.full(n, net.gen.p_mw[i]) for e, i in gn]
+        gn_p = np.array([disp.storage_p[e] if e in stores else np.full(n, float(net.gen.p_mw[i])) for e, i in gn]
                         ).reshape(len(gn), n)
         gn_sn = np.array([net.gen.sn_mva[i] for _, i in gn])
         for j, (e, _) in enumerate(gn):
@@ -190,6 +197,43 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
                 if sgens[e].curtail_on_ov:
                     b = int(net.sgen.bus[i])
                     curt.append((j, i, b, lim[row_bus[b]][1]))
+        coordinated = ctl.curtail_scope == "coordinated"
+        curt_row = {j: row for j, row, _, _ in curt}
+        sens_cache: dict[int, list[tuple[int, float]]] = {}
+        # 自动投切的电容器/电抗器：(id, 行, 母线行, 低限, 高限, 电压升高时的动作方向, 总组数)
+        caps = []
+        sh = by("shunt")
+        for e, i in sh:
+            c = comps[e]
+            if use_ctl and c.auto:
+                caps.append((e, i, int(net.shunt.bus[i]), c.vm_low_pu, c.vm_high_pu,
+                             -1 if c.kind == "capacitor" else 1, c.steps_max))
+        cap_arr = np.zeros((len(sh), n), dtype=int)
+        cap_ops = 0
+        for j, (e, _) in enumerate(sh):
+            rec[e] = {"steps_on": cap_arr[j]}
+        if keep:
+            vm_det = np.full((len(b_ids), n), np.nan, dtype=np.float32)
+            br_det = np.full((len(line_rows) + len(trafo_rows), n), np.nan, dtype=np.float32)
+            for j, e in enumerate(b_ids):
+                res._detail[e] = vm_det[j]
+            for j, (e, _) in enumerate(line_rows + trafo_rows):
+                res._detail[e] = br_det[j]
+
+        def sensitivities(bw: int) -> list[tuple[int, float]]:
+            """各可限发电源有功对母线 bw 电压的灵敏度（pu/MW，数值摄动），返回灵敏度显著者。"""
+            v0 = float(net.res_bus.vm_pu.values[bw])
+            out = []
+            for j, row, _, _ in curt:
+                p0 = float(net.sgen.at[row, "p_mw"])
+                d = max(0.01 * float(net.sgen.at[row, "sn_mva"]), 0.05)
+                net.sgen.at[row, "p_mw"] = p0 + d
+                solve(False)
+                out.append((j, (float(net.res_bus.vm_pu.values[bw]) - v0) / d))
+                net.sgen.at[row, "p_mw"] = p0
+            solve(False)
+            top = max((s for _, s in out), default=0.0)
+            return [(j, s) for j, s in out if top > 1e-5 and s >= 0.2 * top]
 
         def solve(first: bool):
             if single:
@@ -223,8 +267,10 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
             try:
                 solve(first)
                 first = False
-                if use_ctl and (vv or oltc or curt):
+                if use_ctl and (vv or oltc or curt or caps):
                     prev: dict[int, tuple[float, float]] = {}
+                    prev_c: Optional[tuple[int, float, float]] = None  # (母线行, 参与电源总有功, 越限量)
+                    cap_dir: dict[int, int] = {}
                     settled = False
                     for _ in range(ctl.max_iter):
                         vm_all = net.res_bus.vm_pu.values
@@ -240,6 +286,17 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
                                 q_now[j] = new
                                 net[table].at[row, "q_mvar"] = sign * new
                         if not moved:
+                            for j, (_, row, b, v_lo, v_hi, direction, smax) in enumerate(caps):
+                                v = float(vm_all[b])
+                                step = direction if v > v_hi else -direction if v < v_lo else 0
+                                pos = int(net.shunt.at[row, "step"])
+                                # 同一时步内不允许反向动作，防止在上下限之间来回投切
+                                if step and 0 <= pos + step <= smax and cap_dir.get(j, step) == step:
+                                    net.shunt.at[row, "step"] = pos + step
+                                    cap_dir[j] = step
+                                    cap_ops += 1
+                                    moved = True
+                        if not moved:
                             for j, (_, row, b, target, band, direction, tmin, tmax) in enumerate(oltc):
                                 v = float(vm_all[b])
                                 pos = int(net.trafo.at[row, "tap_pos"])
@@ -248,7 +305,29 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
                                     net.trafo.at[row, "tap_pos"] = pos + step
                                     tap_ops[j] += 1
                                     moved = True
-                        if not moved:
+                        if not moved and curt and coordinated:
+                            exc = vm_all[b_pos] - hi
+                            w = int(np.argmax(exc))
+                            if exc[w] > 1e-4:
+                                bw = b_pos[w]
+                                if bw not in sens_cache:
+                                    sens_cache[bw] = sensitivities(bw)
+                                part = sens_cache[bw]
+                                rows = [curt_row[j] for j, _ in part]
+                                p_now = float(sum(net.sgen.at[r, "p_mw"] for r in rows))
+                                if part and p_now > 1e-9:
+                                    e_now, goal = float(exc[w]), -0.002
+                                    if prev_c and prev_c[0] == bw and abs(e_now - prev_c[2]) > 1e-7 and prev_c[1] > p_now:
+                                        p_new = p_now - (e_now - goal) * (p_now - prev_c[1]) / (e_now - prev_c[2])
+                                    else:  # 首次按灵敏度线性估计
+                                        drop = sum(s * float(net.sgen.at[curt_row[j], "p_mw"]) for j, s in part)
+                                        p_new = p_now * (1 - (e_now - goal) / max(drop, 1e-9))
+                                    prev_c = (bw, p_now, e_now)
+                                    f = float(np.clip(p_new, 0.0, p_now * 0.999)) / p_now
+                                    for r in rows:
+                                        net.sgen.at[r, "p_mw"] = float(net.sgen.at[r, "p_mw"]) * f
+                                    moved = True
+                        if not moved and not coordinated:
                             for j, row, b, v_up in curt:
                                 v, p = float(vm_all[b]), float(net.sgen.at[row, "p_mw"])
                                 if v <= v_up + 1e-4 or p <= 1e-9:
@@ -277,12 +356,16 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
                 vv_q[:, t] = q_now
             for j, o in enumerate(oltc):
                 tap_arr[j, t] = int(net.trafo.at[o[1], "tap_pos"])
+            for j, (_, i) in enumerate(sh):
+                cap_arr[j, t] = int(net.shunt.at[i, "step"])
 
             vm = net.res_bus.vm_pu.values[b_pos]
             s_min, s_max, s_sum = np.minimum(s_min, vm), np.maximum(s_max, vm), s_sum + vm
             c_lo += vm < lo - 1e-9
             c_hi += vm > hi + 1e-9
             c_ok += 1
+            if keep:
+                vm_det[:, t] = vm
             vm_min[t] = np.nanmin([vm_min[t], vm.min()])
             vm_max[t] = np.nanmax([vm_max[t], vm.max()])
             v_viol[t] |= bool(((vm < lo - 1e-9) | (vm > hi + 1e-9)).any())
@@ -291,6 +374,8 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
                                       net.res_trafo.loading_percent.values[[i for _, i in trafo_rows]] if nt else []])
                 pl = np.concatenate([net.res_line.pl_mw.values[[i for _, i in line_rows]] if nl else [],
                                      net.res_trafo.pl_mw.values[[i for _, i in trafo_rows]] if nt else []])
+                if keep:
+                    br_det[:, t] = ldg
                 br_max, br_sum = np.maximum(br_max, ldg), br_sum + ldg
                 br_over += ldg > meta.max_loading_percent + 1e-9
                 br_loss += pl * dt
@@ -316,6 +401,10 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
             res.branches[e] = BranchStat(kind="line" if j < nl else "trafo", loading_max=float(br_max[j]),
                                          loading_mean=float(br_sum[j] / c_ok) if c_ok else None,
                                          hours_over=float(br_over[j] * dt), e_loss_mwh=float(br_loss[j]))
+        cap_ops_total += cap_ops
+        for j, (e, _) in enumerate(sh):
+            if comps[e].auto and use_ctl:
+                res.series[f"cap:{e}"] = [float(x) for x in cap_arr[j].tolist()]
         for j, o in enumerate(oltc):
             s = res.branches[o[0]]
             s.tap_min, s.tap_max, s.tap_operations = int(tap_arr[j].min()), int(tap_arr[j].max()), int(tap_ops[j])
@@ -323,9 +412,9 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
     def clean(a):
         return [None if (isinstance(x, float) and math.isnan(x)) else float(x) for x in a.tolist()]
 
-    res.series = {"vm_min": clean(vm_min), "vm_max": clean(vm_max), "loading_max": clean(load_max),
+    res.series |= {"vm_min": clean(vm_min), "vm_max": clean(vm_max), "loading_max": clean(load_max),
                   "losses": clean(losses), "grid_p": clean(grid_p), "grid_q": clean(grid_q),
-                  "delta_f": clean(dfreq), "net_curtail": clean(net_curt)}
+                   "delta_f": clean(dfreq), "net_curtail": clean(net_curt)}
     for e, arr in tap_series.items():
         res.series[f"tap:{e}"] = [float(x) for x in arr.tolist()]
     bal = disp.result.kpis
@@ -347,6 +436,7 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
         "delta_f_max": None if np.all(np.isnan(dfreq)) else float(np.nanmax(dfreq)),
         "e_net_curtailed_mwh": float(net_curt.sum() * dt),
         "tap_operations": float(sum(s.tap_operations or 0 for s in res.branches.values())),
+        "cap_operations": float(cap_ops_total),
     }
 
     # ---- 极值时刻 ----
@@ -365,7 +455,8 @@ def run_timeseries(model: NetworkModel, progress: Callable[[float], None] = lamb
                     or (key == "gen_max" and np.nanmax(a) <= 1e-9):
                 continue
             t = int(np.nanargmax(a) if how == "max" else np.nanargmin(a))
-            state = {e: {f: (int(v[t]) if f == "tap_pos" else round(float(v[t]), 6)) for f, v in fields.items()}
+            state = {e: {f: (int(v[t]) if f in ("tap_pos", "steps_on") else round(float(v[t]), 6))
+                         for f, v in fields.items()}
                      for e, fields in rec.items()}
             res.extremes.append(Extreme(key=key, label=label, step=t, value=float(a[t]), unit=unit, state=state))
 

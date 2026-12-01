@@ -19,7 +19,7 @@ class Issue(BaseModel):
 _BUS_REFS = {
     "ext_grids": ["bus"], "loads": ["bus"], "sgens": ["bus"], "storages": ["bus"],
     "syncgens": ["bus"], "lines": ["from_bus", "to_bus"], "trafos": ["hv_bus", "lv_bus"],
-    "switches": ["bus_a", "bus_b"], "grounding_devices": ["bus"],
+    "switches": ["bus_a", "bus_b"], "grounding_devices": ["bus"], "compensators": ["bus"],
 }
 
 
@@ -78,6 +78,11 @@ def validate_model(model: NetworkModel) -> list[Issue]:
         if tr.vkr_percent > tr.vk_percent:
             add("error", "TRAFO_VK", tr.id, f"变压器 {tr.name or tr.id} 的 ukr 大于 uk")
 
+    for c in model.compensators:
+        if c.kind != "svg" and c.steps_on > c.steps_max:
+            add("error", "COMP_STEPS", c.id, f"{c.name or c.id}：已投组数 {c.steps_on} 超过总组数 {c.steps_max}")
+        if c.kind != "svg" and c.auto and c.vm_high_pu <= c.vm_low_pu:
+            add("error", "COMP_BAND", c.id, f"{c.name or c.id}：自动投切的电压上限须高于下限")
     for g in model.ext_grids:
         if g.sk_max_mva is None:
             add("info", "NO_SK_MAX", g.id, f"{g.name or g.id}：未给出最大方式短路容量，短路计算前须补充")

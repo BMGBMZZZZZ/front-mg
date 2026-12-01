@@ -31,3 +31,32 @@ def save_project(name: str, model: NetworkModel) -> None:
 
 def load_project(name: str) -> NetworkModel:
     return NetworkModel.model_validate_json((_dir(name) / "model.json").read_text(encoding="utf-8"))
+
+
+# ---- 时序潮流结果落盘：结果 JSON + 逐元件序列（npz）----
+def save_timeseries(name: str, result) -> bool:
+    """工程已保存过才落盘。返回是否写入。"""
+    d = _dir(name)
+    if not (d / "model.json").exists():
+        return False
+    import numpy as np
+    out = d / "results"
+    out.mkdir(exist_ok=True)
+    (out / "timeseries.json").write_text(result.model_dump_json(), encoding="utf-8")
+    if result._detail:
+        np.savez_compressed(out / "timeseries.npz", **result._detail)
+    elif (out / "timeseries.npz").exists():
+        (out / "timeseries.npz").unlink()
+    return True
+
+
+def load_timeseries(name: str) -> str:
+    return (_dir(name) / "results" / "timeseries.json").read_text(encoding="utf-8")
+
+
+def load_series(name: str, element: str) -> list:
+    import numpy as np
+    with np.load(_dir(name) / "results" / "timeseries.npz") as z:
+        if element not in z.files:
+            raise KeyError(element)
+        return z[element].tolist()

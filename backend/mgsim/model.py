@@ -14,7 +14,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "0.4"
+SCHEMA_VERSION = "0.5"
 
 Neutral = Literal["solid", "isolated", "resistance", "resonant"]
 
@@ -82,6 +82,8 @@ class ControlSettings(Base):
     vv_dead_pu: float = Field(0.02, ge=0, description="无功-电压特性死区半宽：|U-1| 小于该值时无功为零")
     vv_full_pu: float = Field(0.06, gt=0, description="无功达到上限时的电压偏差 |U-1|")
     max_iter: int = Field(40, ge=5, le=200, description="每个时步控制迭代（潮流重算）次数上限")
+    curtail_scope: Literal["local", "coordinated"] = Field(
+        "coordinated", description="local 各电源只看自身母线电压；coordinated 对越限最严重母线灵敏度显著的电源等比例限发")
 
 
 class ProjectMeta(Base):
@@ -99,6 +101,7 @@ class ProjectMeta(Base):
     ts_step_min: Literal[15, 60] = Field(15, description="时序计算步长")
     ts_days: Optional[int] = Field(None, ge=1, le=366, description="仿真天数；空则取最长曲线的长度")
     ts_control: ControlSettings = Field(default_factory=ControlSettings)
+    ts_store_series: bool = Field(True, description="保留逐母线电压、逐支路负载率的全时段序列")
     notes: str = ""
 
 
@@ -243,9 +246,23 @@ class GroundingDevice(Element):
     r_ohm: Optional[float] = Field(None, gt=0, description="接地电阻")
 
 
+class Compensator(Element):
+    """并联无功补偿：分组投切的电容器/电抗器，或连续调节的 SVG。"""
+
+    bus: Optional[str] = None
+    kind: Literal["capacitor", "reactor", "svg"] = "capacitor"
+    q_mvar: float = Field(1.0, gt=0, description="电容器/电抗器为每组额定容量（额定电压下）；SVG 为额定容量 ±")
+    steps_max: int = Field(1, ge=1, description="组数（电容器/电抗器）")
+    steps_on: int = Field(0, ge=0, description="已投组数")
+    auto: bool = Field(False, description="时序闭环控制中按母线电压自动投切（电容器/电抗器）")
+    vm_low_pu: float = Field(0.97, description="自动投切电压下限：低于则投电容或切电抗")
+    vm_high_pu: float = Field(1.05, description="自动投切电压上限：高于则切电容或投电抗")
+    vm_pu: float = Field(1.0, gt=0, description="SVG 电压整定值；SVG 在全部潮流计算中按定电压（受容量限制）处理")
+
+
 # 运行方式可覆盖的字段（运行量），其余为设备固有参数
 SCENARIO_FIELDS = {"in_service", "closed", "p_mw", "q_mvar", "tap_pos", "vm_pu",
-                   "hv_neutral", "lv_neutral", "control"}
+                   "hv_neutral", "lv_neutral", "control", "steps_on"}
 
 
 class Scenario(Base):
@@ -280,13 +297,15 @@ class NetworkModel(Base):
     syncgens: list[SyncGen] = Field(default_factory=list)
     switches: list[Switch] = Field(default_factory=list)
     grounding_devices: list[GroundingDevice] = Field(default_factory=list)
+    compensators: list[Compensator] = Field(default_factory=list)
     scenarios: list[Scenario] = Field(default_factory=list)
     profiles: list[Profile] = Field(default_factory=list)
 
     def all_elements(self) -> list[Element]:
         out: list[Element] = []
         for coll in (self.buses, self.ext_grids, self.lines, self.trafos, self.loads, self.sgens,
-                     self.storages, self.syncgens, self.switches, self.grounding_devices):
+                     self.storages, self.syncgens, self.switches, self.grounding_devices,
+                     self.compensators):
             out.extend(coll)
         return out
 

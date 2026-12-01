@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+import math
+
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -134,11 +136,54 @@ def balance(model: NetworkModel):
     return run_balance(model).result
 
 
+def _clean(values: list) -> list:
+    return [None if (v is None or (isinstance(v, float) and math.isnan(v))) else round(float(v), 5) for v in values]
+
+
 @app.post("/api/timeseries")
-def timeseries(model: NetworkModel):
+def timeseries(model: NetworkModel, project: str | None = None):
+    """提交时序潮流任务。给出 project 且该工程已保存过时，结果落盘到工程文件夹。"""
     if has_errors(validate_model(model)):
         raise HTTPException(422, "模型存在错误，请先通过校验")
-    return {"job": jobs.submit(lambda progress: run_timeseries(model, progress))}
+
+    def work(progress):
+        res = run_timeseries(model, progress)
+        if project:
+            try:
+                storage.save_timeseries(project, res)
+            except (ValueError, OSError):
+                pass
+        return res
+
+    return {"job": jobs.submit(work)}
+
+
+@app.get("/api/jobs/{jid}/series/{element}")
+def job_series(jid: str, element: str):
+    j = jobs.get(jid)
+    if j is None or j["result"] is None or element not in j["result"]._detail:
+        raise HTTPException(404, "没有该元件的时序数据")
+    return {"values": _clean(j["result"]._detail[element].tolist())}
+
+
+@app.get("/api/projects/{name}/timeseries")
+def saved_timeseries(name: str):
+    try:
+        return Response(storage.load_timeseries(name), media_type="application/json")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except FileNotFoundError:
+        raise HTTPException(404, "该工程没有已保存的时序结果")
+
+
+@app.get("/api/projects/{name}/timeseries/series/{element}")
+def saved_series(name: str, element: str):
+    try:
+        return {"values": _clean(storage.load_series(name, element))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except (FileNotFoundError, KeyError):
+        raise HTTPException(404, "没有该元件的时序数据")
 
 
 @app.get("/api/jobs/{jid}")
