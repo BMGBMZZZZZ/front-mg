@@ -34,7 +34,13 @@ export const api = {
   batch: (model: Model, engine: string) =>
     call<BatchResult>('/batch', { method: 'POST', body: JSON.stringify({ model, engine }) }),
   balance: (model: Model) => call<BalanceResult>('/balance', { method: 'POST', body: JSON.stringify(model) }),
-  timeseries: (model: Model) => call<{ job: string }>('/timeseries', { method: 'POST', body: JSON.stringify(model) }),
+  timeseries: (model: Model, project: string) =>
+    call<{ job: string }>(`/timeseries?project=${encodeURIComponent(project)}`, { method: 'POST', body: JSON.stringify(model) }),
+  tsSeries: (src: { job?: string; project?: string }, id: string) =>
+    call<{ values: (number | null)[] }>(src.job
+      ? `/jobs/${src.job}/series/${encodeURIComponent(id)}`
+      : `/projects/${encodeURIComponent(src.project ?? '')}/timeseries/series/${encodeURIComponent(id)}`),
+  savedTimeseries: (name: string) => call<TsResult>(`/projects/${encodeURIComponent(name)}/timeseries`),
   job: (id: string) => call<{ status: 'running' | 'done' | 'failed'; progress: number; result: TsResult | null; error: string | null }>(`/jobs/${id}`),
   typicalProfiles: (step: number) => call<Profile[]>(`/typical-profiles?step_min=${step}`),
   typical: () => call<TypicalValue[]>('/typical-values'),

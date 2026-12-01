@@ -48,6 +48,7 @@ function setpoint(kind: Kind, el: Record<string, unknown>): string {
     case 'line': return `${el.length_km} km${(el.parallel as number) > 1 ? ` × ${el.parallel}` : ''}`
     case 'switch': return el.closed ? '合' : '分'
     case 'ext_grid': return el.sk_max_mva ? `Sk″ ${el.sk_max_mva} MVA` : ''
+    case 'comp': return el.kind === 'svg' ? `±${el.q_mvar} Mvar，${el.vm_pu} pu` : `${el.steps_on}/${el.steps_max} 组 × ${el.q_mvar} Mvar`
     case 'grounding': return el.mode === 'resonant' ? '消弧线圈' : `电阻 ${el.r_ohm ?? '–'} Ω`
     default: return ''
   }

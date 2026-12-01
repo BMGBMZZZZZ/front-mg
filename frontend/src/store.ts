@@ -20,7 +20,8 @@ export function emptyModel(): Model {
     meta: {
       name: '未命名项目', standard: 'CN', f_hz: 50, sn_base_mva: 100, max_loading_percent: 100, notes: '',
       lv_tol_percent: 10, sc_tk_s: 1, ts_step_min: 15, ts_days: null,
-      ts_control: { mode: 'open', vv_dead_pu: 0.02, vv_full_pu: 0.06, max_iter: 40 },
+      ts_control: { mode: 'open', vv_dead_pu: 0.02, vv_full_pu: 0.06, max_iter: 40, curtail_scope: 'coordinated' },
+      ts_store_series: true,
       dispatch: { strategy: 'self_consumption', p_import_max_mw: null, p_export_max_mw: null, soc_min_percent: 10, soc_max_percent: 90, eff_charge: 0.95, eff_discharge: 0.95 },
       grounding: [
         { vn_min_kv: 0, vn_max_kv: 1, mode: 'solid' },
@@ -33,7 +34,7 @@ export function emptyModel(): Model {
       ],
     },
     buses: [], ext_grids: [], lines: [], trafos: [], loads: [], sgens: [], storages: [], syncgens: [], switches: [],
-    grounding_devices: [], scenarios: [], profiles: [],
+    grounding_devices: [], compensators: [], scenarios: [], profiles: [],
   }
 }
 
@@ -125,6 +126,9 @@ interface State {
   balance: BalanceResult | null
   ts: TsResult | null
   tsProgress: number | null
+  tsSource: { job?: string; project?: string } | null
+  tsDetail: { id: string; values: (number | null)[] } | null
+  showSeries: (id: string) => Promise<void>
   view: 'grid' | 'time'
   tab: string
   stale: boolean
@@ -191,7 +195,18 @@ export const useStore = create<State>((set, get) => {
     model: emptyModel(), index: {}, nodes: [], edges: [], selectedId: null,
     engines: [], engine: 'pandapower', validation: [], result: null, stale: false,
     sc: null, zones: [], n1: null, batch: null, typical: [], tab: 'msg',
-    balance: null, ts: null, tsProgress: null, view: 'grid',
+    balance: null, ts: null, tsProgress: null, view: 'grid', tsSource: null, tsDetail: null,
+
+    showSeries: async (id) => {
+      const src = get().tsSource
+      if (!src) return
+      try {
+        const r = await api.tsSeries(src, id)
+        set({ tsDetail: { id, values: r.values } })
+      } catch (e) {
+        set({ tsDetail: null, status: `读取时序数据失败：${(e as Error).message}` })
+      }
+    },
     busy: false, status: '就绪', fitToken: 0,
 
     init: async () => {
@@ -210,7 +225,7 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({
         model, index: buildIndex(model), nodes: buildNodes(model), edges: buildEdges(model),
         selectedId: null, validation: [], result: null, stale: false, sc: null, zones: [], n1: null, batch: null,
-        balance: null, ts: null, tsProgress: null,
+        balance: null, ts: null, tsProgress: null, tsSource: null, tsDetail: null,
         status: status ?? s.status, fitToken: s.fitToken + 1,
       })),
 
@@ -363,7 +378,7 @@ export const useStore = create<State>((set, get) => {
 
     runTimeseries: () =>
       guard('时序潮流', async () => {
-        const { job } = await api.timeseries(get().model)
+        const { job } = await api.timeseries(get().model, get().model.meta.name)
         set({ tsProgress: 0 })
         try {
           for (;;) {
@@ -374,7 +389,7 @@ export const useStore = create<State>((set, get) => {
             if (j.status === 'done' && j.result) {
               const k = j.result.kpis
               set({
-                ts: j.result, balance: j.result.balance, stale: false,
+                ts: j.result, balance: j.result.balance, stale: false, tsSource: { job }, tsDetail: null,
                 status: `时序潮流完成（${j.result.control === 'closed' ? '闭环' : '开环'}）：${j.result.n_steps} 步，电压越限 ${k.hours_v_violation} h，过载 ${k.hours_overload} h，不收敛 ${k.failed_steps} 步`,
               })
               return
@@ -462,6 +477,9 @@ export const useStore = create<State>((set, get) => {
     open: (name) =>
       guard('打开', async () => {
         get().setModel(await api.loadProject(name), `已打开工程"${name}"`)
+        // 载入上次落盘的时序结果（没有则忽略）
+        const saved = await api.savedTimeseries(name).catch(() => null)
+        if (saved) set({ ts: saved, balance: saved.balance, tsSource: { project: name }, status: `已打开工程"${name}"，并载入上次保存的时序结果` })
       }),
 
     loadExample: () =>

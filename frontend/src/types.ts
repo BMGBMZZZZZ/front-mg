@@ -1,6 +1,6 @@
 // 与后端 mgsim/model.py 的规范数据模型一一对应。
 export type Kind =
-  | 'bus' | 'ext_grid' | 'line' | 'trafo' | 'load' | 'sgen' | 'storage' | 'syncgen' | 'switch' | 'grounding'
+  | 'bus' | 'ext_grid' | 'line' | 'trafo' | 'load' | 'sgen' | 'storage' | 'syncgen' | 'switch' | 'grounding' | 'comp'
 
 export interface El {
   id: string
@@ -33,13 +33,14 @@ export interface Meta {
   dispatch: Dispatch
   ts_step_min: 15 | 60
   ts_days: number | null
-  ts_control: { mode: 'open' | 'closed'; vv_dead_pu: number; vv_full_pu: number; max_iter: number }
+  ts_control: { mode: 'open' | 'closed'; vv_dead_pu: number; vv_full_pu: number; max_iter: number; curtail_scope: 'local' | 'coordinated' }
+  ts_store_series: boolean
   notes: string
 }
 
 export type CollKey =
   | 'buses' | 'ext_grids' | 'lines' | 'trafos' | 'loads' | 'sgens' | 'storages' | 'syncgens' | 'switches'
-  | 'grounding_devices'
+  | 'grounding_devices' | 'compensators'
 
 export type OpState = Record<string, Record<string, unknown>>
 export interface Scenario { id: string; name: string; state: OpState }
@@ -169,7 +170,7 @@ export interface BalanceResult {
   series: Record<string, number[]>; kpis: Kpis; adequacy: Kpis; issues: Issue[]
 }
 export interface TsResult {
-  engine: string; control: 'open' | 'closed'; step_min: number; n_steps: number
+  engine: string; control: 'open' | 'closed'; step_min: number; n_steps: number; has_detail: boolean
   extremes: Extreme[]
   series: Record<string, (number | null)[]>
   buses: Record<string, { vn_kv: number; vm_min: number | null; vm_max: number | null; vm_mean: number | null; hours_low: number; hours_high: number }>

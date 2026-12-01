@@ -149,6 +149,21 @@ export const KINDS: Record<Kind, KindDef> = {
     ],
     defaults: { bus_a: null, bus_b: null, closed: true, type: 'CB', ik_break_ka: null, ip_make_ka: null },
   },
+  comp: {
+    kind: 'comp', coll: 'compensators', label: '无功补偿', prefix: 'C',
+    terminals: [{ field: 'bus', handle: 't', label: '接入母线' }],
+    fields: [
+      { key: 'kind', label: '类型', type: 'select', options: [{ value: 'capacitor', label: '电容器组' }, { value: 'reactor', label: '电抗器组' }, { value: 'svg', label: 'SVG' }] },
+      n('q_mvar', '每组容量 / SVG 容量 ±', 'Mvar'),
+      { key: 'steps_max', label: '总组数', type: 'int', hint: '电容器/电抗器' },
+      { key: 'steps_on', label: '已投组数', type: 'int', hint: '运行量，可随运行方式变化' },
+      { key: 'auto', label: '自动投切', type: 'bool', hint: '电容器/电抗器；时序闭环控制中按母线电压投切' },
+      n('vm_low_pu', '投切电压下限', 'pu', { hint: '低于则投电容或切电抗' }),
+      n('vm_high_pu', '投切电压上限', 'pu', { hint: '高于则切电容或投电抗' }),
+      n('vm_pu', 'SVG 电压整定值', 'pu', { hint: 'SVG 在全部潮流计算中按定电压、受容量限制处理' }),
+    ],
+    defaults: { bus: null, kind: 'capacitor', q_mvar: 1, steps_max: 4, steps_on: 0, auto: false, vm_low_pu: 0.97, vm_high_pu: 1.05, vm_pu: 1 },
+  },
   grounding: {
     kind: 'grounding', coll: 'grounding_devices', label: '接地装置', prefix: 'GD',
     terminals: [{ field: 'bus', handle: 't', label: '接入母线' }],
@@ -180,4 +195,4 @@ export const fmt = (v: number | null | undefined, d = 2): string =>
   v === null || v === undefined || Number.isNaN(v) ? '–' : v.toFixed(d)
 
 // 运行方式可覆盖的字段，与后端 SCENARIO_FIELDS 一致
-export const SCENARIO_FIELDS = ['in_service', 'closed', 'p_mw', 'q_mvar', 'tap_pos', 'vm_pu', 'hv_neutral', 'lv_neutral', 'control']
+export const SCENARIO_FIELDS = ['in_service', 'closed', 'p_mw', 'q_mvar', 'tap_pos', 'vm_pu', 'hv_neutral', 'lv_neutral', 'control', 'steps_on']

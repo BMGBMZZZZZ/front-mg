@@ -100,6 +100,9 @@ export function TimeView() {
   const issues = [...(b?.issues ?? []), ...(ts?.issues ?? [])]
   const perDay = (24 * 60) / meta.ts_step_min
   const tapKeys = ts ? Object.keys(ts.series).filter((x) => x.startsWith('tap:')) : []
+  const capKeys = ts ? Object.keys(ts.series).filter((x) => x.startsWith('cap:')) : []
+  const det = s.tsDetail
+  const pick = (id: string) => (ts?.has_detail && s.tsSource ? { className: `pick ${det?.id === id ? 'sel' : ''}`, onClick: () => void s.showSeries(id) } : {})
   // 同一时步的多个极值合并成一个运行方式
   const groups = (() => {
     if (!ts) return []
@@ -192,8 +195,17 @@ export function TimeView() {
               onCommit={(v) => s.setMeta({ ts_control: { ...meta.ts_control, vv_dead_pu: v ?? 0.02 } })} />
             <NumField label="Q(U) 满发偏差" unit="pu" value={meta.ts_control.vv_full_pu} hint="电压偏差达到该值时无功到上限"
               onCommit={(v) => s.setMeta({ ts_control: { ...meta.ts_control, vv_full_pu: v ?? 0.06 } })} />
+            <label className="row" title="就地：各电源只看自身母线电压。协调：对越限最严重母线灵敏度显著的电源等比例限发"><span>限发方式</span>
+              <div className="ctl">
+                <select value={meta.ts_control.curtail_scope}
+                  onChange={(e) => s.setMeta({ ts_control: { ...meta.ts_control, curtail_scope: e.target.value as 'local' | 'coordinated' } })}>
+                  <option value="coordinated">协调（按灵敏度）</option><option value="local">就地</option>
+                </select>
+              </div>
+            </label>
             <p className="hint">
               已启用：有载调压 {s.model.trafos.filter((t) => t.oltc).length} 台 ·
+              自动投切补偿 {s.model.compensators.filter((c) => c.auto && c.kind !== 'svg').length} 台 ·
               Q(U) {[...s.model.sgens, ...s.model.storages].filter((e) => e.q_mode === 'volt_var').length} 台 ·
               过电压限发 {s.model.sgens.filter((e) => e.curtail_on_ov).length} 台。在"网架与计算"的元件属性中开关。
             </p>
@@ -259,6 +271,7 @@ export function TimeView() {
               {ts.control === 'closed' && (
                 <>
                   <Tile label="分接头动作" value={fmt(tk.tap_operations, 0)} unit="次" />
+                  <Tile label="补偿投切" value={fmt(tk.cap_operations, 0)} unit="次" />
                   <Tile label="网络限发电量" value={fmt(tk.e_net_curtailed_mwh)} unit="MWh" note="过电压限发减少的发电量，不含铜板平衡中的弃电" />
                   <Tile label="控制未稳定" value={fmt(tk.ctrl_unsettled_steps, 0)} unit="步" bad={(tk.ctrl_unsettled_steps ?? 0) > 0} />
                 </>
@@ -279,6 +292,11 @@ export function TimeView() {
             </div>
             {ts.control === 'closed' && (
               <div className="two">
+                {capKeys.length > 0 && (
+                  <LineChart title="补偿已投组数" unit="组" stepMin={ts.step_min} zeroBased series={capKeys.slice(0, 5).map((key, i) => (
+                    { name: name(key.slice(4)), color: Object.values(C)[i], values: ts.series[key] }
+                  ))} />
+                )}
                 {tapKeys.length > 0 && (
                   <LineChart title="分接头档位" unit="档" stepMin={ts.step_min} series={tapKeys.slice(0, 5).map((key, i) => (
                     { name: name(key.slice(4)), color: Object.values(C)[i], values: ts.series[key] }
@@ -300,12 +318,19 @@ export function TimeView() {
                 ))}
               </tbody>
             </table>
+            {ts.has_detail && s.tsSource && (
+              <h3>逐元件统计 <span className="muted">点击母线或支路所在行，查看它的全时段曲线</span></h3>
+            )}
+            {det && (
+              <LineChart title={name(det.id)} unit={ts.buses[det.id] ? 'pu' : '%'} stepMin={ts.step_min} zeroBased={!ts.buses[det.id]}
+                series={[{ name: ts.buses[det.id] ? '电压' : '负载率', color: C.blue, values: det.values }]} />
+            )}
             <div className="two tables">
               <table>
                 <thead><tr><th>母线</th><th>Un kV</th><th>最低 pu</th><th>最高 pu</th><th>平均 pu</th><th>偏低 h</th><th>偏高 h</th></tr></thead>
                 <tbody>
                   {Object.entries(ts.buses).map(([id, r]) => (
-                    <tr key={id}><td>{name(id)}</td><td className="num">{r.vn_kv}</td><td className="num">{fmt(r.vm_min, 4)}</td>
+                    <tr key={id} {...pick(id)}><td>{name(id)}</td><td className="num">{r.vn_kv}</td><td className="num">{fmt(r.vm_min, 4)}</td>
                       <td className="num">{fmt(r.vm_max, 4)}</td><td className="num">{fmt(r.vm_mean, 4)}</td>
                       <td className={`num ${r.hours_low ? 'bad' : ''}`}>{fmt(r.hours_low)}</td><td className={`num ${r.hours_high ? 'bad' : ''}`}>{fmt(r.hours_high)}</td></tr>
                   ))}
@@ -315,7 +340,7 @@ export function TimeView() {
                 <thead><tr><th>支路</th><th>最大负载率 %</th><th>平均负载率 %</th><th>过载 h</th><th>损耗电量 MWh</th><th>档位范围</th><th>调档次数</th></tr></thead>
                 <tbody>
                   {Object.entries(ts.branches).map(([id, r]) => (
-                    <tr key={id}><td>{name(id)}</td><td className="num">{fmt(r.loading_max, 1)}</td><td className="num">{fmt(r.loading_mean, 1)}</td>
+                    <tr key={id} {...pick(id)}><td>{name(id)}</td><td className="num">{fmt(r.loading_max, 1)}</td><td className="num">{fmt(r.loading_mean, 1)}</td>
                       <td className={`num ${r.hours_over ? 'bad' : ''}`}>{fmt(r.hours_over)}</td><td className="num">{fmt(r.e_loss_mwh, 3)}</td>
                       <td className="num">{r.tap_operations === null ? '' : `${r.tap_min} ~ ${r.tap_max}`}</td><td className="num">{r.tap_operations ?? ''}</td></tr>
                   ))}

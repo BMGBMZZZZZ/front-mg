@@ -3,7 +3,7 @@ import { useStore } from '../store'
 
 const SEV = { error: '错误', warning: '警告', info: '提示' } as const
 const MODE = { grid: '并网', island: '孤岛', dead: '失电' } as const
-const KIND = { grounding: '接地装置', ext_grid: '外部电网', load: '负荷', sgen: '跟网型电源', storage: '储能', syncgen: '同步机', line: '线路', trafo: '变压器' } as Record<string, string>
+const KIND = { comp: '无功补偿', grounding: '接地装置', ext_grid: '外部电网', load: '负荷', sgen: '跟网型电源', storage: '储能', syncgen: '同步机', line: '线路', trafo: '变压器' } as Record<string, string>
 
 export function Results() {
   const tab = useStore((s) => s.tab)

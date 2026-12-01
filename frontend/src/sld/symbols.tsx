@@ -90,6 +90,26 @@ export function Symbol({ kind, el }: { kind: Kind; el: El }) {
         </>
       )
       break
+    case 'comp':
+      body = el.kind === 'svg' ? (
+        <>
+          <line x1="22" y1="0" x2="22" y2="10" {...S} />
+          <rect x="6" y="10" width="32" height="30" rx="3" {...S} />
+          {text('SVG', 11)}
+        </>
+      ) : el.kind === 'reactor' ? (
+        <>
+          <line x1="22" y1="0" x2="22" y2="10" {...S} />
+          <path d="M22 10 a6 5 0 0 1 0 10 a6 5 0 0 1 0 10 a6 5 0 0 1 0 10" {...S} />
+          <path d="M14 42 H30" {...S} />
+        </>
+      ) : (
+        <>
+          <line x1="22" y1="0" x2="22" y2="18" {...S} />
+          <path d="M10 18 H34 M10 25 H34 M22 25 V36 M14 36 H30 M17 40 H27" {...S} />
+        </>
+      )
+      break
     case 'grounding':
       body = (
         <>
